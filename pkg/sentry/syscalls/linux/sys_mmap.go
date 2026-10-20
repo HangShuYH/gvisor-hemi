@@ -34,19 +34,31 @@ import (
 
 type privateFileProvider struct {
 	mu              sync.Mutex
+	refs            uint64
 	mappingIdentity memmap.MappingIdentity
 	mappable        memmap.Mappable
 	identity        platform.PrivateFileIdentity
 	length          uint64
 	offset          uint64
 	mapped          bool
+	invalidate      func(memmap.MappableRange, bool)
 }
 
 func (p *privateFileProvider) IncRef() {
+	p.mu.Lock()
+	p.refs++
+	p.mu.Unlock()
 	p.mappingIdentity.IncRef()
 }
 
 func (p *privateFileProvider) DecRef(ctx context.Context) {
+	p.mu.Lock()
+	p.refs--
+	last := p.refs == 0
+	p.mu.Unlock()
+	if last {
+		p.RemoveMapping(ctx)
+	}
 	p.mappingIdentity.DecRef(ctx)
 }
 
@@ -54,15 +66,26 @@ func (p *privateFileProvider) InodeIdentity() platform.PrivateFileIdentity {
 	return p.identity
 }
 
-func (p *privateFileProvider) AddMapping(ctx context.Context, length, offset uint64) error {
+func (p *privateFileProvider) AddMapping(ctx context.Context, length, offset uint64, invalidate func(memmap.MappableRange, bool)) error {
+	if length == 0 || offset%uint64(hostarch.PageSize) != 0 {
+		return linuxerr.EINVAL
+	}
+	if length > uint64(1)<<63 || offset > uint64(1)<<63-length {
+		return linuxerr.EOVERFLOW
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	ar := hostarch.AddrRange{End: hostarch.Addr(length)}
-	if err := p.mappable.AddMapping(ctx, p, ar, offset, false); err != nil {
+	// Observe the entire file, not a mirror of the original VMA. HEMI may
+	// extend/remap or fork that VMA without returning mapping control here.
+	// The inode token retains this registration while Host cache pages live,
+	// including after the last application VMA disappears.
+	ar := hostarch.AddrRange{End: hostarch.Addr(uint64(1) << 63)}
+	p.invalidate = invalidate
+	if err := p.mappable.AddMapping(ctx, p, ar, 0, false); err != nil {
 		return err
 	}
-	p.length = length
-	p.offset = offset
+	p.length = uint64(ar.End)
+	p.offset = 0
 	p.mapped = true
 	return nil
 }
@@ -102,11 +125,19 @@ func (p *privateFileProvider) Translate(ctx context.Context, required, optional 
 	return ts, translateErr
 }
 
-// Invalidate implements memmap.MappingSpace. The lock synchronizes invalidation
-// with Translate and the references it takes before returning.
-func (p *privateFileProvider) Invalidate(hostarch.AddrRange, memmap.InvalidateOpts) {
+// Invalidate implements memmap.MappingSpace. Translate may finish before this
+// callback, but its old Host query cookie cannot survive synchronous revocation.
+func (p *privateFileProvider) Invalidate(ar hostarch.AddrRange, opts memmap.InvalidateOpts) {
 	p.mu.Lock()
-	p.mu.Unlock()
+	defer p.mu.Unlock()
+	if !p.mapped || ar.Start >= hostarch.Addr(p.length) {
+		return
+	}
+	end := min(uint64(ar.End), p.length)
+	p.invalidate(memmap.MappableRange{
+		Start: p.offset + uint64(ar.Start),
+		End:   p.offset + end,
+	}, opts.InvalidatePrivate)
 }
 
 // Brk implements linux syscall brk(2).
@@ -220,7 +251,9 @@ func Mmap(t *kernel.Task, sysno uintptr, args arch.SyscallArguments) (uintptr, *
 		opts.NameMut = memmap.NameMutAnon
 	}
 
-	if file != nil && private && opts.Mappable != nil && opts.MappingIdentity != nil {
+	// Direct Host-file mappings can change without a Sentry invalidation
+	// callback. Keep those on the original MemoryManager/Host mmap path.
+	if file != nil && private && opts.SentryOwnedContent && opts.Mappable != nil && opts.MappingIdentity != nil {
 		if mapper, ok := t.MemoryManager().AddressSpace().(platform.AddressSpacePrivateFileMapper); ok {
 			stat, statErr := file.Stat(t, vfs.StatOptions{
 				Mask: linux.STATX_TYPE | linux.STATX_INO,

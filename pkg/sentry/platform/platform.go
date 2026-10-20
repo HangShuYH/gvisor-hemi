@@ -430,12 +430,15 @@ type PrivateFileIdentity struct {
 // the platform requests file pages. Each Translation returned by Translate
 // owns one reference on Translation.FileRange(); the caller must release it
 // with Translation.File.DecRef, including when Translate also returns an error.
+// The final DecRef unregisters invalidation observation. Inode-token references
+// keep observation alive even after all file-token references are released.
 type PrivateFileProvider interface {
 	IncRef()
 	DecRef(ctx context.Context)
 	InodeIdentity() PrivateFileIdentity
-	AddMapping(ctx context.Context, length, offset uint64) error
-	RemoveMapping(ctx context.Context)
+	// invalidate synchronously revokes earlier translations. It is installed
+	// before registering with the Mappable, including before the Host VMA exists.
+	AddMapping(ctx context.Context, length, offset uint64, invalidate func(memmap.MappableRange, bool)) error
 	Translate(ctx context.Context, required, optional memmap.MappableRange, at hostarch.AccessType) ([]memmap.Translation, error)
 }
 

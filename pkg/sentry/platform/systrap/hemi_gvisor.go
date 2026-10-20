@@ -54,7 +54,7 @@ const (
 	// Small portal operations are cheaper through the legacy ioctl, which
 	// avoids ring lane acquisition and descriptor validation. This threshold
 	// keeps syscall metadata and futex-adjacent copies off the batching path.
-	hemiGvisorRingMinBytes      = 256
+	hemiGvisorRingMinBytes     = 256
 	hemiGvisorHotAliasMinBytes = 1
 	// The hot-alias window for the per-syscall user-memory path covers one
 	// alias batch of up to 16 pages (64 KiB): the Host adaptor and core accept a
@@ -69,15 +69,15 @@ const (
 	// the page-sized window: they hit an already resident lane but never grow a
 	// large alias window of their own.
 	hemiGvisorStreamHotAliasMaxBytes = hostarch.PageSize
-	hemiGvisorHotAliasHitBytes  = hemiGvisorRingBatchBytes
-	hemiGvisorHotAliasSlots     = linux.HEMI_USERSPACE_HOT_ALIAS_SLOTS
-	hemiGvisorAtomicAliasWeight = 4
-	hemiGvisorAliasLaneSize     = linux.HEMI_USERSPACE_HOT_ALIAS_LANE_SIZE
-	hemiGvisorAliasMetaSize     = linux.HEMI_USERSPACE_HOT_ALIAS_DATA_OFFSET
-	hemiGvisorAliasCacheWarmup  = 256
-	hemiGvisorAliasLaneWarmup   = 16
-	hemiGvisorCollisionWarmup   = 128
-	hemiGvisorAliasCandidates   = 2048
+	hemiGvisorHotAliasHitBytes       = hemiGvisorRingBatchBytes
+	hemiGvisorHotAliasSlots          = linux.HEMI_USERSPACE_HOT_ALIAS_SLOTS
+	hemiGvisorAtomicAliasWeight      = 4
+	hemiGvisorAliasLaneSize          = linux.HEMI_USERSPACE_HOT_ALIAS_LANE_SIZE
+	hemiGvisorAliasMetaSize          = linux.HEMI_USERSPACE_HOT_ALIAS_DATA_OFFSET
+	hemiGvisorAliasCacheWarmup       = 256
+	hemiGvisorAliasLaneWarmup        = 16
+	hemiGvisorCollisionWarmup        = 128
+	hemiGvisorAliasCandidates        = 2048
 )
 
 var hemiGvisorZeroBuffer [hemiGvisorRingBatchBytes]byte
@@ -147,9 +147,10 @@ type hemiGvisorRingPool struct {
 }
 
 type hemiGvisorDeviceState struct {
-	file            *fd.FD
-	fd              int32
-	sharedAnonymous bool
+	file             *fd.FD
+	fd               int32
+	sharedAnonymous  bool
+	fileInvalidation bool
 
 	mmidMu   sync.Mutex
 	nextMMID uint64
@@ -228,6 +229,12 @@ func hemiGvisorSetDeviceFD(deviceFile *fd.FD) {
 	state.sharedAnonymous = hostsyscall.RawSyscallErrno6(
 		unix.SYS_IOCTL, uintptr(state.fd), uintptr(linux.HEMI_USERSPACE_ENABLE_SHARED),
 		0, 0, 0, 0) == 0
+	fileInvalidation := linux.HemiUserspaceFileInvalidate{
+		Phase: linux.HEMI_USERSPACE_FILE_INVALIDATE_ENABLE,
+	}
+	state.fileInvalidation = hostsyscall.RawSyscallErrno6(
+		unix.SYS_IOCTL, uintptr(state.fd), uintptr(linux.HEMI_USERSPACE_FILE_INVALIDATE),
+		uintptr(unsafe.Pointer(&fileInvalidation)), 0, 0, 0) == 0
 
 	hemiGvisorDevice.Lock()
 	hemiGvisorDevice.state = state
@@ -1830,9 +1837,6 @@ func (d *hemiGvisorDeviceState) releaseToken(ctx context.Context, token uint64, 
 		if entry.provider == nil {
 			return fmt.Errorf("HEMI gVisor token %d has no provider", token)
 		}
-		if last {
-			entry.provider.RemoveMapping(ctx)
-		}
 		for range count {
 			entry.provider.DecRef(ctx)
 		}
@@ -2003,6 +2007,8 @@ func (s *subprocess) ResolveFileFault(ctx context.Context, addr hostarch.Addr, a
 		return false, fmt.Errorf("HEMI gVisor file fault query ioctl: %w", errno)
 	}
 	switch req.Action {
+	case linux.HEMI_USERSPACE_FILE_FAULT_RETRY:
+		return true, nil
 	case linux.HEMI_USERSPACE_FILE_FAULT_HANDLED:
 		if req.NumPages != 0 {
 			return false, fmt.Errorf("HEMI gVisor handled file fault returned %d pages", req.NumPages)
@@ -2025,16 +2031,17 @@ func (s *subprocess) ResolveFileFault(ctx context.Context, addr hostarch.Addr, a
 	}
 
 	provider, err := device.lookupFileToken(req.FileToken)
-	if err != nil {
-		return false, err
+	var pages []linux.HemiUserspaceFilePage
+	var refs []hemiGvisorFileRangeRef
+	if err == nil {
+		defer provider.DecRef(ctx)
+		pages, refs, err = hemiGvisorTranslateFilePages(
+			ctx, provider, req.Offset, req.NumPages, at)
 	}
-	defer provider.DecRef(ctx)
-
-	pages, refs, err := hemiGvisorTranslateFilePages(
-		ctx, provider, req.Offset, req.NumPages, at)
-	if err != nil {
-		return false, err
-	}
+	// Even negative translations must be checked against the Host cookie.
+	// This includes tokens released by a concurrent munmap while QUERY was
+	// in flight: a stale failure must not SIGBUS a replacement mapping.
+	translateErr := err
 	defer hemiGvisorReleaseFileRanges(refs)
 
 	req.Phase = linux.HEMI_USERSPACE_FILE_FAULT_COMPLETE
@@ -2047,6 +2054,11 @@ func (s *subprocess) ResolveFileFault(ctx context.Context, addr hostarch.Addr, a
 	runtime.KeepAlive(pages)
 	if errno != 0 {
 		switch errno {
+		case unix.ENXIO:
+			if translateErr != nil {
+				return true, &memmap.BusError{Err: translateErr}
+			}
+			return true, &memmap.BusError{Err: linuxerr.EIO}
 		case unix.EALREADY:
 			return true, nil
 		case unix.EAGAIN:
@@ -2082,15 +2094,17 @@ func (s *subprocess) MapPrivateFile(ctx context.Context, addr hostarch.Addr, len
 	}
 
 	device := s.hemiGvisorDevice
-	if device == nil || !s.hemiGvisorActive() {
+	if device == nil || !device.fileInvalidation || !s.hemiGvisorActive() {
 		return 0, false, nil
-	}
-	if err := provider.AddMapping(ctx, length, offset); err != nil {
-		return 0, true, err
 	}
 	fileToken, inodeToken, err := device.registerFileTokens(provider)
 	if err != nil {
-		provider.RemoveMapping(ctx)
+		return 0, true, err
+	}
+	if err := provider.AddMapping(ctx, length, offset, func(r memmap.MappableRange, cows bool) {
+		device.invalidateFile(inodeToken, r, cows)
+	}); err != nil {
+		device.rollbackFileTokens(ctx, fileToken, inodeToken)
 		return 0, true, err
 	}
 	req := linux.HemiUserspaceMapFile{
@@ -2136,4 +2150,27 @@ func (s *subprocess) MapPrivateFile(ctx context.Context, addr hostarch.Addr, len
 	default:
 		return 0, true, fmt.Errorf("HEMI gVisor map returned unknown action %d", req.Action)
 	}
+}
+
+func (d *hemiGvisorDeviceState) invalidateFile(inode uint64, r memmap.MappableRange, cows bool) {
+	req := linux.HemiUserspaceFileInvalidate{
+		InodeToken: inode,
+		Start:      r.Start,
+		End:        r.End,
+	}
+	if cows {
+		req.Flags = linux.HEMI_USERSPACE_FILE_INVALIDATE_COW
+	}
+	for _, phase := range []uint32{linux.HEMI_USERSPACE_FILE_INVALIDATE_BEGIN, linux.HEMI_USERSPACE_FILE_INVALIDATE_END} {
+		req.Phase = phase
+		errno := hostsyscall.RawSyscallErrno6(
+			unix.SYS_IOCTL, uintptr(d.fd), uintptr(linux.HEMI_USERSPACE_FILE_INVALIDATE),
+			uintptr(unsafe.Pointer(&req)), 0, 0, 0)
+		if errno != 0 {
+			// MappingSpace cannot report failure to the filesystem. Continuing
+			// would acknowledge invalidation with stale Host mappings.
+			panic(fmt.Sprintf("HEMI file invalidation failed: %v", errno))
+		}
+	}
+	d.notifyReleaseDrain()
 }

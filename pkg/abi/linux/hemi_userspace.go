@@ -267,6 +267,28 @@ type HemiUserspaceFileFault struct {
 var HEMI_USERSPACE_FILE_FAULT = IOWR(HEMI_USERSPACE_IOCTL_TYPE, 0x0b, uint32((*HemiUserspaceFileFault)(nil).SizeBytes()))
 
 const (
+	HEMI_USERSPACE_FILE_INVALIDATE_BEGIN  = uint32(0)
+	HEMI_USERSPACE_FILE_INVALIDATE_END    = uint32(1)
+	HEMI_USERSPACE_FILE_INVALIDATE_ENABLE = uint32(2)
+	HEMI_USERSPACE_FILE_INVALIDATE_COW    = uint32(1)
+)
+
+// HemiUserspaceFileInvalidate is struct hemi_userspace_file_invalidate.
+//
+// +marshal
+type HemiUserspaceFileInvalidate struct {
+	_          structs.HostLayout
+	InodeToken uint64
+	Start      uint64
+	End        uint64
+	Ticket     uint64
+	Phase      uint32
+	Flags      uint32
+}
+
+var HEMI_USERSPACE_FILE_INVALIDATE = IOWR(HEMI_USERSPACE_IOCTL_TYPE, 0x11, uint32((*HemiUserspaceFileInvalidate)(nil).SizeBytes()))
+
+const (
 	HEMI_USERSPACE_RELEASE_PAGE  = uint32(1)
 	HEMI_USERSPACE_RELEASE_FILE  = uint32(2)
 	HEMI_USERSPACE_RELEASE_INODE = uint32(3)

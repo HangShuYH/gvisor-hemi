@@ -176,6 +176,11 @@ var allowedSyscalls = seccomp.MakeSyscallRules(map[uintptr]seccomp.SyscallRule{
 		},
 		seccomp.PerArg{
 			seccomp.NonNegativeFD{},
+			seccomp.EqualTo(linux.HEMI_USERSPACE_FILE_INVALIDATE),
+			seccomp.AnyValue{},
+		},
+		seccomp.PerArg{
+			seccomp.NonNegativeFD{},
 			seccomp.EqualTo(linux.HEMI_USERSPACE_SETUP_RELEASES),
 			seccomp.AnyValue{},
 		},

@@ -48,13 +48,16 @@ func (i *hemiGvisorTestMapping) IncRef() {
 
 func (i *hemiGvisorTestMapping) DecRef(context.Context) {
 	i.refs--
+	if i.refs == 0 {
+		i.mapped = false
+	}
 }
 
 func (i *hemiGvisorTestMapping) InodeIdentity() platform.PrivateFileIdentity {
 	return i.identity
 }
 
-func (i *hemiGvisorTestMapping) AddMapping(context.Context, uint64, uint64) error {
+func (i *hemiGvisorTestMapping) AddMapping(context.Context, uint64, uint64, func(memmap.MappableRange, bool)) error {
 	i.mapped = true
 	return nil
 }
@@ -123,7 +126,7 @@ func TestHemiGvisorFileTokenOwnership(t *testing.T) {
 	provider := &hemiGvisorTestMapping{}
 	device := &hemiGvisorDeviceState{}
 
-	if err := provider.AddMapping(ctx, hostarch.PageSize, 0); err != nil {
+	if err := provider.AddMapping(ctx, hostarch.PageSize, 0, nil); err != nil {
 		t.Fatalf("AddMapping: %v", err)
 	}
 	fileToken, inodeToken, err := device.registerFileTokens(provider)
@@ -146,14 +149,17 @@ func TestHemiGvisorFileTokenOwnership(t *testing.T) {
 	if got := provider.refs; got != 1 {
 		t.Fatalf("provider refs after file release = %d, want 1", got)
 	}
-	if provider.mapped {
-		t.Fatal("provider mapping remained after file release")
+	if !provider.mapped {
+		t.Fatal("inode-owned invalidation registration ended at file release")
 	}
 	if err := device.releaseToken(ctx, inodeToken, linux.HEMI_USERSPACE_RELEASE_INODE, 1); err != nil {
 		t.Fatalf("release inode token: %v", err)
 	}
 	if got := provider.refs; got != 0 {
 		t.Fatalf("provider refs after inode release = %d, want 0", got)
+	}
+	if provider.mapped {
+		t.Fatal("provider mapping remained after final inode release")
 	}
 	if got := len(device.tokens); got != 0 {
 		t.Fatalf("registry length after release = %d, want 0", got)
@@ -173,7 +179,7 @@ func TestHemiGvisorInodeTokenSharedByMappable(t *testing.T) {
 	second := &hemiGvisorTestMapping{identity: identity}
 	device := &hemiGvisorDeviceState{}
 	for _, provider := range []*hemiGvisorTestMapping{first, second} {
-		if err := provider.AddMapping(ctx, hostarch.PageSize, 0); err != nil {
+		if err := provider.AddMapping(ctx, hostarch.PageSize, 0, nil); err != nil {
 			t.Fatalf("AddMapping: %v", err)
 		}
 	}
@@ -221,7 +227,7 @@ func TestHemiGvisorDrainReleaseQueues(t *testing.T) {
 		releaseCount:   queueCount,
 		releaseStride:  linux.HEMI_USERSPACE_RELEASE_QUEUE_STRIDE,
 	}
-	if err := provider.AddMapping(ctx, hostarch.PageSize, 0); err != nil {
+	if err := provider.AddMapping(ctx, hostarch.PageSize, 0, nil); err != nil {
 		t.Fatalf("AddMapping: %v", err)
 	}
 	fileToken, inodeToken, err := device.registerFileTokens(provider)
@@ -524,6 +530,13 @@ func TestHemiGvisorRingABILayout(t *testing.T) {
 		t.Fatalf("offsetof(HemiUserspaceFilePage.HostOffset) = %d, want %d", got, want)
 	}
 	fileFault := linux.HemiUserspaceFileFault{}
+	invalidate := linux.HemiUserspaceFileInvalidate{}
+	if got, want := unsafe.Sizeof(invalidate), uintptr(40); got != want {
+		t.Fatalf("sizeof(HemiUserspaceFileInvalidate) = %d, want %d", got, want)
+	}
+	if got, want := unsafe.Offsetof(invalidate.Ticket), uintptr(24); got != want {
+		t.Fatalf("offsetof(HemiUserspaceFileInvalidate.Ticket) = %d, want %d", got, want)
+	}
 	if got, want := unsafe.Sizeof(fileFault), uintptr(336); got != want {
 		t.Fatalf("sizeof(HemiUserspaceFileFault) = %d, want %d", got, want)
 	}
