@@ -228,6 +228,7 @@ const (
 	HEMI_USERSPACE_FILE_FAULT_GUEST_HANDLE  = uint32(0)
 	HEMI_USERSPACE_FILE_FAULT_HANDLED       = uint32(1)
 	HEMI_USERSPACE_FILE_FAULT_GET_FILE_PAGE = uint32(2)
+	HEMI_USERSPACE_FILE_FAULT_RETRY         = uint32(3)
 
 	HEMI_USERSPACE_FILE_PAGES_GUEST   = uint32(0)
 	HEMI_USERSPACE_FILE_PAGES_HOST_FD = uint32(1)
@@ -259,6 +260,8 @@ type HemiUserspaceFileFault struct {
 	TargetTGID     int32
 	TargetDeviceFD int32
 	Pages          [HEMI_USERSPACE_FILE_FAULT_MAX_PAGES]HemiUserspaceFilePage
+	CookieInstance uint64
+	CookieSequence uint64
 }
 
 var HEMI_USERSPACE_FILE_FAULT = IOWR(HEMI_USERSPACE_IOCTL_TYPE, 0x0b, uint32((*HemiUserspaceFileFault)(nil).SizeBytes()))

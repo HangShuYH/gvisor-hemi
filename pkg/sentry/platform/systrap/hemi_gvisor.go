@@ -2059,6 +2059,11 @@ func (s *subprocess) ResolveFileFault(ctx context.Context, addr hostarch.Addr, a
 	// COMPLETE synchronously acquires Host page-cache references. gVisor may
 	// drop its temporary memmap.File references when the ioctl returns.
 	switch req.Action {
+	case linux.HEMI_USERSPACE_FILE_FAULT_RETRY:
+		// The mapping changed while Translate was running. The old pages
+		// were consumed, not installed. Retry the access (and QUERY if it
+		// still faults), never COMPLETE again with these pages.
+		return true, nil
 	case linux.HEMI_USERSPACE_FILE_FAULT_HANDLED:
 		return true, nil
 	case linux.HEMI_USERSPACE_FILE_FAULT_GUEST_HANDLE:

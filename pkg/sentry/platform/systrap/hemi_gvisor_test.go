@@ -524,11 +524,14 @@ func TestHemiGvisorRingABILayout(t *testing.T) {
 		t.Fatalf("offsetof(HemiUserspaceFilePage.HostOffset) = %d, want %d", got, want)
 	}
 	fileFault := linux.HemiUserspaceFileFault{}
-	if got, want := unsafe.Sizeof(fileFault), uintptr(320); got != want {
+	if got, want := unsafe.Sizeof(fileFault), uintptr(336); got != want {
 		t.Fatalf("sizeof(HemiUserspaceFileFault) = %d, want %d", got, want)
 	}
 	if got, want := unsafe.Offsetof(fileFault.PageSource), uintptr(52); got != want {
 		t.Fatalf("offsetof(HemiUserspaceFileFault.PageSource) = %d, want %d", got, want)
+	}
+	if got, want := unsafe.Offsetof(fileFault.CookieInstance), uintptr(320); got != want {
+		t.Fatalf("offsetof(HemiUserspaceFileFault.CookieInstance) = %d, want %d", got, want)
 	}
 	releaseRing := linux.HemiUserspaceReleaseRing{}
 	if got, want := unsafe.Sizeof(releaseRing), uintptr(1664); got != want {
