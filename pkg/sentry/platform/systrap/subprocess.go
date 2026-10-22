@@ -173,6 +173,9 @@ type subprocess struct {
 	// A successful FREE_MM clears it before normal pool reuse; an unexpected
 	// FREE_MM failure retains it so the next acquire rejects this subprocess.
 	hemiGvisorMMID uint64
+	// hemiGvisorReserved survives FREE_MM and pool reuse: the Host keeps its
+	// sealed address reservation even if core construction subsequently fails.
+	hemiGvisorReserved bool
 	// hemiGvisorDevice is the device instance controlling the current
 	// AddressSpace lifetime, or a failed FREE_MM retry.
 	hemiGvisorDevice *hemiGvisorDeviceState
@@ -511,9 +514,20 @@ func (s *subprocess) mapPrivateRegions() {
 //
 // This will panic on failure (which should never happen).
 func (s *subprocess) unmap() {
-	s.Unmap(0, uint64(stubStart))
+	s.unmapNativeRange(hostarch.AddrRange{Start: 0, End: hostarch.Addr(stubStart)})
 	if maximumUserAddress != stubEnd {
-		s.Unmap(hostarch.Addr(stubEnd), uint64(maximumUserAddress-stubEnd))
+		s.unmapNativeRange(hostarch.AddrRange{Start: hostarch.Addr(stubEnd), End: hostarch.Addr(maximumUserAddress)})
+	}
+}
+
+// unmapNativeRange preserves the Host's sealed HEMI reservation after FREE_MM.
+// The HEMI mappings themselves are destroyed through the lifecycle ioctl.
+func (s *subprocess) unmapNativeRange(ar hostarch.AddrRange) {
+	ranges := hemiGvisorNativeCleanupRanges(ar, s.hemiGvisorReserved)
+	for _, r := range ranges {
+		if r.Length() != 0 {
+			s.Unmap(r.Start, uint64(r.Length()))
+		}
 	}
 }
 

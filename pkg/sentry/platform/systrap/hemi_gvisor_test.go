@@ -374,6 +374,35 @@ func TestHemiGvisorContainsUserMem(t *testing.T) {
 	}
 }
 
+func TestHemiGvisorNativeCleanupRanges(t *testing.T) {
+	const (
+		start = hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
+		end   = hostarch.Addr(linux.HEMI_USERSPACE_VMAR_END)
+	)
+	tests := []struct {
+		name string
+		ar   hostarch.AddrRange
+		want [2]hostarch.AddrRange
+	}{
+		{"below", hostarch.AddrRange{Start: 0, End: start}, [2]hostarch.AddrRange{{Start: 0, End: start}}},
+		{"above", hostarch.AddrRange{Start: end, End: end + 4096}, [2]hostarch.AddrRange{{Start: end, End: end + 4096}}},
+		{"inside", hostarch.AddrRange{Start: start, End: end}, [2]hostarch.AddrRange{}},
+		{"cross start", hostarch.AddrRange{Start: start - 4096, End: start + 4096}, [2]hostarch.AddrRange{{Start: start - 4096, End: start}}},
+		{"cross end", hostarch.AddrRange{Start: end - 4096, End: end + 4096}, [2]hostarch.AddrRange{{}, {Start: end, End: end + 4096}}},
+		{"cross both", hostarch.AddrRange{Start: 0, End: end + 4096}, [2]hostarch.AddrRange{{Start: 0, End: start}, {Start: end, End: end + 4096}}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			if got := hemiGvisorNativeCleanupRanges(test.ar, true); got != test.want {
+				t.Fatalf("reserved cleanup(%v) = %v, want %v", test.ar, got, test.want)
+			}
+			if got := hemiGvisorNativeCleanupRanges(test.ar, false); got != [2]hostarch.AddrRange{test.ar} {
+				t.Fatalf("unreserved cleanup changed range: %v", got)
+			}
+		})
+	}
+}
+
 func TestHemiGvisorAddressSpaceIOApplicablePrefix(t *testing.T) {
 	const (
 		start = hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)

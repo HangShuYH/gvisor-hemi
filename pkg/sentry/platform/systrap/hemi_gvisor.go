@@ -930,6 +930,8 @@ func (s *subprocess) InitializeAddressSpace() error {
 		TargetTGID:     s.hemiGvisorTGID,
 		TargetDeviceFD: device.fd,
 	}
+	// The Host may retain its reservation even if later core setup fails.
+	s.hemiGvisorReserved = true
 	errno := hostsyscall.RawSyscallErrno6(
 		unix.SYS_IOCTL, uintptr(device.fd), uintptr(linux.HEMI_USERSPACE_ALLOC_MM),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
@@ -1000,6 +1002,7 @@ func (s *subprocess) ForkAddressSpaceFrom(source platform.AddressSpace) error {
 		TargetTGID:     s.hemiGvisorTGID,
 		TargetDeviceFD: s.hemiGvisorDevice.fd,
 	}
+	s.hemiGvisorReserved = true
 	errno := hostsyscall.RawSyscallErrno6(
 		unix.SYS_IOCTL, uintptr(s.hemiGvisorDevice.fd), uintptr(linux.HEMI_USERSPACE_FORK_MM),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
@@ -1026,6 +1029,24 @@ func (s *subprocess) hemiGvisorKeepSyscallUnpatched(sysno uintptr) bool {
 	default:
 		return false
 	}
+}
+
+// hemiGvisorNativeCleanupRanges removes the reserved interval from native
+// subprocess cleanup. Without a reservation, retain the ordinary systrap path.
+func hemiGvisorNativeCleanupRanges(ar hostarch.AddrRange, reserved bool) [2]hostarch.AddrRange {
+	start := hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
+	end := hostarch.Addr(linux.HEMI_USERSPACE_VMAR_END)
+	if !reserved || ar.End <= start || ar.Start >= end {
+		return [2]hostarch.AddrRange{ar}
+	}
+	var ranges [2]hostarch.AddrRange
+	if ar.Start < start {
+		ranges[0] = hostarch.AddrRange{Start: ar.Start, End: start}
+	}
+	if ar.End > end {
+		ranges[1] = hostarch.AddrRange{Start: end, End: ar.End}
+	}
+	return ranges
 }
 
 func (s *subprocess) hemiGvisorActive() bool {
