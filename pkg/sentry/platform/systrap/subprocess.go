@@ -162,23 +162,18 @@ type subprocess struct {
 	syscallThreadMu sync.Mutex
 	syscallThread   *syscallThread
 
-	// The HEMI binding below is initialized before the AddressSpace is exposed
-	// and cleared only after its final user has quiesced AddressSpaceIO. Fork
-	// protects the parent with PreFork and has not exposed the child, so these
-	// lifecycle-owned fields require no additional lock.
-	// hemiGvisorTGID identifies the Host subprocess prepared for this
-	// AddressSpace. It is cleared before the subprocess returns to the pool.
+	// The HEMI binding is fixed for the subprocess's native mm lifetime.
+	// CLEAR runs after AddressSpaceIO quiesces, before pool reuse. Fork protects
+	// the parent with PreFork and has not exposed the child. These fields are
+	// lifecycle-owned and need no additional lock.
 	hemiGvisorTGID int32
-	// hemiGvisorMMID identifies HEMI state for the current AddressSpace only.
-	// A successful FREE_MM clears it before normal pool reuse; an unexpected
-	// FREE_MM failure retains it so the next acquire rejects this subprocess.
-	hemiGvisorMMID uint64
-	// hemiGvisorReserved survives FREE_MM and pool reuse: the Host keeps its
+	hemiGvisorASFD int32
+	// hemiGvisorReserved survives CLEAR and pool reuse: the Host keeps its
 	// sealed address reservation even if core construction subsequently fails.
 	hemiGvisorReserved bool
-	// hemiGvisorDevice is the device instance controlling the current
-	// AddressSpace lifetime, or a failed FREE_MM retry.
-	hemiGvisorDevice *hemiGvisorDeviceState
+	// A failed CLEAR must never put stale application mappings into the pool.
+	hemiGvisorPoisoned bool
+	hemiGvisorDevice   *hemiGvisorDeviceState
 	// hemiGvisorHotAlias is allocated only after one source lane becomes hot.
 	hemiGvisorHotAlias          atomic.Pointer[hemiGvisorHotAliasCache]
 	hemiGvisorHotAliasAdmission atomic.Uint64
@@ -379,6 +374,7 @@ func newSubprocess(create func() (*thread, error), memoryFile *pgalloc.MemoryFil
 
 	// Ready.
 	sp := &subprocess{
+		hemiGvisorASFD:    -1,
 		requests:          requests,
 		faultedContexts:   make(map[*platformContext]struct{}),
 		sysmsgStackPool:   pool.Pool{Start: 0, Limit: uint64(maxChildThreads)},
@@ -520,8 +516,8 @@ func (s *subprocess) unmap() {
 	}
 }
 
-// unmapNativeRange preserves the Host's sealed HEMI reservation after FREE_MM.
-// The HEMI mappings themselves are destroyed through the lifecycle ioctl.
+// unmapNativeRange preserves the Host's sealed HEMI reservation after CLEAR.
+// HEMI mappings are cleared separately without removing the binding.
 func (s *subprocess) unmapNativeRange(ar hostarch.AddrRange) {
 	ranges := hemiGvisorNativeCleanupRanges(ar, s.hemiGvisorReserved)
 	for _, r := range ranges {
@@ -541,22 +537,33 @@ func (s *subprocess) unmapNativeRange(ar hostarch.AddrRange) {
 // globalPool. This has the added benefit of reducing creation time for new
 // subprocesses.
 func (s *subprocess) Release() {
-	s.hemiGvisorReleaseAddressSpace()
 	if !s.alive() {
-		s.hemiGvisorReleaseAddressSpace()
+		s.hemiGvisorCloseAS()
 		return
 	}
-	s.unmap()
+	if err := s.hemiGvisorClearMM(); err != nil {
+		log.Warningf("HEMI gVisor cannot reuse subprocess: %v", err)
+		s.hemiGvisorPoisoned = true
+	}
+	if s.hemiGvisorPoisoned {
+		s.syscallThreadMu.Lock()
+		if s.syscallThread != nil && s.syscallThread.thread != nil {
+			s.syscallThread.thread.kill()
+		}
+		s.syscallThreadMu.Unlock()
+	} else {
+		s.unmap()
+	}
 	s.DecRef(s.release)
 }
 
 // release returns the subprocess to the global pool.
 func (s *subprocess) release() {
-	if s.alive() {
+	if s.alive() && !s.hemiGvisorPoisoned {
 		globalPool.markAvailable(s)
 		return
 	}
-	s.hemiGvisorReleaseAddressSpace()
+	s.hemiGvisorCloseAS()
 	if s.syscallThread != nil && s.syscallThread.seccompNotify != nil {
 		s.syscallThread.seccompNotify.Close()
 	}

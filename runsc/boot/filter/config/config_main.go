@@ -126,18 +126,18 @@ var allowedSyscalls = seccomp.MakeSyscallRules(map[uintptr]seccomp.SyscallRule{
 		},
 		seccomp.PerArg{
 			seccomp.NonNegativeFD{},
-			seccomp.EqualTo(linux.HEMI_USERSPACE_ALLOC_MM),
+			seccomp.EqualTo(linux.HEMI_USERSPACE_INIT_MM),
 			seccomp.AnyValue{},
 		},
 		seccomp.PerArg{
 			seccomp.NonNegativeFD{},
-			seccomp.EqualTo(linux.HEMI_USERSPACE_FORK_MM),
+			seccomp.EqualTo(linux.HEMI_USERSPACE_FORK_INTO_MM),
 			seccomp.AnyValue{},
 		},
 		seccomp.PerArg{
 			seccomp.NonNegativeFD{},
-			seccomp.EqualTo(linux.HEMI_USERSPACE_FREE_MM),
-			seccomp.AnyValue{},
+			seccomp.EqualTo(linux.HEMI_USERSPACE_CLEAR_MM),
+			seccomp.EqualTo(0),
 		},
 		seccomp.PerArg{
 			seccomp.NonNegativeFD{},

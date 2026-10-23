@@ -23,39 +23,28 @@ const (
 	HEMI_USERSPACE_VMAR_END   = uint64(0x0000620000000000)
 )
 
-// HemiUserspaceAllocMM is struct hemi_userspace_alloc_mm.
+// HemiUserspaceInitMM binds a target mm and returns a close-on-exec AS FD.
 //
 // +marshal
-type HemiUserspaceAllocMM struct {
+type HemiUserspaceInitMM struct {
 	_              structs.HostLayout
-	MMID           uint64
 	TargetTGID     int32
 	TargetDeviceFD int32
 }
 
-// HemiUserspaceForkMM is struct hemi_userspace_fork_mm.
+// HemiUserspaceForkIntoMM is struct hemi_userspace_fork_into_mm.
 //
 // +marshal
-type HemiUserspaceForkMM struct {
-	_              structs.HostLayout
-	ParentMMID     uint64
-	ChildMMID      uint64
-	TargetTGID     int32
-	TargetDeviceFD int32
-}
-
-// HemiUserspaceFreeMM is struct hemi_userspace_free_mm.
-//
-// +marshal
-type HemiUserspaceFreeMM struct {
-	_    structs.HostLayout
-	MMID uint64
+type HemiUserspaceForkIntoMM struct {
+	_        structs.HostLayout
+	ParentFD int32
+	Reserved uint32
 }
 
 var (
-	HEMI_USERSPACE_ALLOC_MM = IOW(HEMI_USERSPACE_IOCTL_TYPE, 0x02, uint32((*HemiUserspaceAllocMM)(nil).SizeBytes()))
-	HEMI_USERSPACE_FORK_MM  = IOW(HEMI_USERSPACE_IOCTL_TYPE, 0x03, uint32((*HemiUserspaceForkMM)(nil).SizeBytes()))
-	HEMI_USERSPACE_FREE_MM  = IOW(HEMI_USERSPACE_IOCTL_TYPE, 0x04, uint32((*HemiUserspaceFreeMM)(nil).SizeBytes()))
+	HEMI_USERSPACE_INIT_MM      = IOW(HEMI_USERSPACE_IOCTL_TYPE, 0x20, uint32((*HemiUserspaceInitMM)(nil).SizeBytes()))
+	HEMI_USERSPACE_FORK_INTO_MM = IOW(HEMI_USERSPACE_IOCTL_TYPE, 0x21, uint32((*HemiUserspaceForkIntoMM)(nil).SizeBytes()))
+	HEMI_USERSPACE_CLEAR_MM     = IO(HEMI_USERSPACE_IOCTL_TYPE, 0x22)
 )
 
 const (
@@ -72,7 +61,6 @@ const (
 // +marshal
 type HemiUserspaceAccess struct {
 	_       structs.HostLayout
-	MMID    uint64
 	Addr    uint64
 	UserBuf uint64
 	Len     uint64
@@ -100,7 +88,6 @@ const (
 // +marshal
 type HemiUserspaceAtomicU32 struct {
 	_        structs.HostLayout
-	MMID     uint64
 	Addr     uint64
 	Op       uint32
 	Old      uint32
@@ -117,7 +104,6 @@ var HEMI_USERSPACE_ATOMIC_U32 = IOWR(HEMI_USERSPACE_IOCTL_TYPE, 0x06, uint32((*H
 // +marshal
 type HemiUserspaceFutexKey struct {
 	_        structs.HostLayout
-	MMID     uint64
 	Addr     uint64
 	Access   uint32
 	Reserved uint32
@@ -134,7 +120,6 @@ var (
 // +marshal
 type HemiUserspaceProbeUser struct {
 	_      structs.HostLayout
-	MMID   uint64
 	Addr   uint64
 	Len    uint64
 	Done   uint64
@@ -186,7 +171,6 @@ type HemiUserspaceRingSetup struct {
 type HemiUserspaceRingEnter struct {
 	_        structs.HostLayout
 	RingID   uint64
-	MMID     uint64
 	Count    uint32
 	Reserved uint32
 }
@@ -205,16 +189,13 @@ const (
 //
 // +marshal
 type HemiUserspaceMapFile struct {
-	_              structs.HostLayout
-	MMID           uint64
-	Args           [6]uint64
-	FileToken      uint64
-	InodeToken     uint64
-	Result         int64
-	TargetTGID     int32
-	TargetDeviceFD int32
-	Action         uint32
-	Reserved       uint32
+	_          structs.HostLayout
+	Args       [6]uint64
+	FileToken  uint64
+	InodeToken uint64
+	Result     int64
+	Action     uint32
+	Reserved   uint32
 }
 
 var HEMI_USERSPACE_MAP_FILE = IOWR(HEMI_USERSPACE_IOCTL_TYPE, 0x0a, uint32((*HemiUserspaceMapFile)(nil).SizeBytes()))
@@ -248,7 +229,6 @@ type HemiUserspaceFilePage struct {
 // +marshal
 type HemiUserspaceFileFault struct {
 	_              structs.HostLayout
-	MMID           uint64
 	Addr           uint64
 	ErrorCode      uint64
 	FileToken      uint64
@@ -257,8 +237,6 @@ type HemiUserspaceFileFault struct {
 	Phase          uint32
 	Action         uint32
 	PageSource     uint32
-	TargetTGID     int32
-	TargetDeviceFD int32
 	Pages          [HEMI_USERSPACE_FILE_FAULT_MAX_PAGES]HemiUserspaceFilePage
 	CookieInstance uint64
 	CookieSequence uint64
@@ -363,15 +341,11 @@ type HemiUserspaceHotAliasReader struct {
 //
 // +marshal
 type HemiUserspaceHotAliasSetup struct {
-	_              structs.HostLayout
-	MMID           uint64
-	TargetTGID     int32
-	TargetDeviceFD int32
-	CacheID        uint64
-	MmapOffset     uint64
-	MmapSize       uint64
-	Protocol       uint32
-	_              uint32
+	_          structs.HostLayout
+	MmapOffset uint64
+	MmapSize   uint64
+	Protocol   uint32
+	_          uint32
 }
 
 // HemiUserspaceHotAliasResolve is struct hemi_userspace_hot_alias_resolve.
@@ -379,8 +353,6 @@ type HemiUserspaceHotAliasSetup struct {
 // +marshal
 type HemiUserspaceHotAliasResolve struct {
 	_         structs.HostLayout
-	MMID      uint64
-	CacheID   uint64
 	Addr      uint64
 	FaultAddr uint64
 	Slot      uint32

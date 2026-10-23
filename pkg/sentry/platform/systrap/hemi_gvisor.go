@@ -105,7 +105,7 @@ type hemiGvisorRingEnterError struct {
 type hemiGvisorHotAliasCache struct {
 	setupOnce sync.Once
 	setupErr  error
-	cacheID   uint64 // Atomic nonzero publication of the immutable mapping.
+	ready     uint32 // Publishes mapping after successful AS-FD mmap.
 	mapping   []byte
 	seen      [hemiGvisorAliasCandidates]atomic.Uint64
 	observed  [hemiGvisorAliasCandidates]atomic.Uint64
@@ -152,8 +152,6 @@ type hemiGvisorDeviceState struct {
 	sharedAnonymous  bool
 	fileInvalidation bool
 
-	mmidMu   sync.Mutex
-	nextMMID uint64
 	ringPool *hemiGvisorRingPool
 
 	tokenMu   sync.Mutex
@@ -172,16 +170,6 @@ type hemiGvisorToken struct {
 	provider platform.PrivateFileProvider
 	identity platform.PrivateFileIdentity
 	refs     uint64
-}
-
-func (d *hemiGvisorDeviceState) allocateMMID() (uint64, error) {
-	d.mmidMu.Lock()
-	defer d.mmidMu.Unlock()
-	if d.nextMMID == ^uint64(0) {
-		return 0, fmt.Errorf("HEMI gVisor MMID space exhausted")
-	}
-	d.nextMMID++
-	return d.nextMMID, nil
 }
 
 var hemiGvisorDevice = struct {
@@ -431,7 +419,7 @@ func (c *hemiGvisorHotAliasCache) loadSlot(slot uint32, addr hostarch.Addr, leng
 
 func (c *hemiGvisorHotAliasCache) load(addr hostarch.Addr, length int, access uint32) (uint32, hemiGvisorHotAliasAccess, bool) {
 	slot := hemiGvisorHotAliasSlot(addr)
-	if atomic.LoadUint64(&c.cacheID) == 0 {
+	if atomic.LoadUint32(&c.ready) == 0 {
 		return slot, hemiGvisorHotAliasAccess{}, false
 	}
 	if alias, ok := c.loadSlot(slot, addr, length, access); ok {
@@ -493,18 +481,15 @@ func (s *subprocess) hemiGvisorMapHotAlias(cache *hemiGvisorHotAliasCache) error
 		return platform.AddressSpaceIOUnavailable{}
 	}
 	req := linux.HemiUserspaceHotAliasSetup{
-		MMID:           s.hemiGvisorMMID,
-		TargetTGID:     s.hemiGvisorTGID,
-		TargetDeviceFD: device.fd,
-		Protocol:       linux.HEMI_USERSPACE_HOT_ALIAS_PROTOCOL,
+		Protocol: linux.HEMI_USERSPACE_HOT_ALIAS_PROTOCOL,
 	}
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(device.fd), uintptr(linux.HEMI_USERSPACE_SETUP_HOT_ALIAS),
+		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_SETUP_HOT_ALIAS),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	if errno != 0 {
 		return errno
 	}
-	if req.CacheID == 0 || req.Protocol != linux.HEMI_USERSPACE_HOT_ALIAS_PROTOCOL ||
+	if req.Protocol != linux.HEMI_USERSPACE_HOT_ALIAS_PROTOCOL ||
 		req.MmapSize != linux.HEMI_USERSPACE_HOT_ALIAS_MMAP_SIZE ||
 		req.MmapOffset%uint64(hostarch.PageSize) != 0 ||
 		uint64(uintptr(req.MmapOffset)) != req.MmapOffset {
@@ -512,19 +497,19 @@ func (s *subprocess) hemiGvisorMapHotAlias(cache *hemiGvisorHotAliasCache) error
 	}
 	mapping, err := memutil.MapSlice(
 		0, uintptr(req.MmapSize), unix.PROT_READ|unix.PROT_WRITE,
-		unix.MAP_SHARED, uintptr(uint32(device.fd)), uintptr(req.MmapOffset))
+		unix.MAP_SHARED, uintptr(s.hemiGvisorASFD), uintptr(req.MmapOffset))
 	if err != nil {
 		return err
 	}
 	cache.mapping = mapping
-	atomic.StoreUint64(&cache.cacheID, req.CacheID)
+	atomic.StoreUint32(&cache.ready, 1)
 	return nil
 }
 
 func (s *subprocess) hemiGvisorEnsureHotAlias(cache *hemiGvisorHotAliasCache) error {
 	cache.setupOnce.Do(func() {
 		if err := s.hemiGvisorMapHotAlias(cache); err != nil {
-			log.Debugf("HEMI hot alias unavailable for MMID %d: %v", s.hemiGvisorMMID, err)
+			log.Debugf("HEMI hot alias unavailable for AS FD %d: %v", s.hemiGvisorASFD, err)
 			cache.setupErr = platform.AddressSpaceIOUnavailable{}
 		}
 	})
@@ -545,17 +530,15 @@ func (s *subprocess) hemiGvisorResolveHotAlias(addr hostarch.Addr, length int, a
 		return 0, hemiGvisorHotAliasAccess{}, err
 	}
 
-	mmid := s.hemiGvisorMMID
+	asFD := s.hemiGvisorASFD
 	req := linux.HemiUserspaceHotAliasResolve{
-		MMID:    mmid,
-		CacheID: atomic.LoadUint64(&cache.cacheID),
-		Addr:    uint64(addr),
-		Slot:    slot,
-		Access:  access,
-		Len:     uint32(length),
+		Addr:   uint64(addr),
+		Slot:   slot,
+		Access: access,
+		Len:    uint32(length),
 	}
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(device.fd), uintptr(linux.HEMI_USERSPACE_RESOLVE_HOT_ALIAS),
+		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_RESOLVE_HOT_ALIAS),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	if errno != 0 {
 		return 0, hemiGvisorHotAliasAccess{}, fmt.Errorf("HEMI hot-alias resolve ioctl: %w", errno)
@@ -580,7 +563,7 @@ func (s *subprocess) hemiGvisorResolveHotAlias(addr hostarch.Addr, length int, a
 		}
 	}
 	if !s.hemiGvisorActive() || s.hemiGvisorDevice != device ||
-		s.hemiGvisorHotAlias.Load() != cache || s.hemiGvisorMMID != mmid {
+		s.hemiGvisorHotAlias.Load() != cache || s.hemiGvisorASFD != asFD {
 		return 0, hemiGvisorHotAliasAccess{}, fmt.Errorf("HEMI address space changed during hot-alias resolve")
 	}
 	if _, alias, ok := cache.load(addr, length, access); ok {
@@ -620,7 +603,7 @@ func (s *subprocess) hemiGvisorGetHotAlias(addr hostarch.Addr, length int, acces
 	slot := hemiGvisorHotAliasSlot(addr)
 	var generation uint32
 	collision := false
-	if atomic.LoadUint64(&cache.cacheID) != 0 {
+	if atomic.LoadUint32(&cache.ready) != 0 {
 		desc := cache.descriptor(slot)
 		generation = atomic.LoadUint32(&desc.Generation)
 		collision = generation != 0 &&
@@ -696,19 +679,19 @@ func newHemiGvisorRingPool(lanes []*hemiGvisorRingLane) *hemiGvisorRingPool {
 	return pool
 }
 
-func hemiGvisorRingLaneStart(mmid uint64, addr hostarch.Addr, count int) int {
-	key := mmid ^ uint64(addr>>6)
+func hemiGvisorRingLaneStart(asFD int32, addr hostarch.Addr, count int) int {
+	key := uint64(uint32(asFD)) ^ uint64(addr>>6)
 	key ^= key >> 33
 	key *= 0xff51afd7ed558ccd
 	key ^= key >> 33
 	return int(key % uint64(count))
 }
 
-func (p *hemiGvisorRingPool) tryAcquire(mmid uint64, addr hostarch.Addr) *hemiGvisorRingLane {
+func (p *hemiGvisorRingPool) tryAcquire(asFD int32, addr hostarch.Addr) *hemiGvisorRingLane {
 	if p == nil || len(p.lanes) == 0 {
 		return nil
 	}
-	start := hemiGvisorRingLaneStart(mmid, addr, len(p.lanes))
+	start := hemiGvisorRingLaneStart(asFD, addr, len(p.lanes))
 	for i := range p.lanes {
 		lane := p.lanes[(start+i)%len(p.lanes)]
 		if lane.leased.CompareAndSwap(0, 1) {
@@ -718,15 +701,15 @@ func (p *hemiGvisorRingPool) tryAcquire(mmid uint64, addr hostarch.Addr) *hemiGv
 	return nil
 }
 
-func (p *hemiGvisorRingPool) acquire(mmid uint64, addr hostarch.Addr) *hemiGvisorRingLane {
-	if lane := p.tryAcquire(mmid, addr); lane != nil {
+func (p *hemiGvisorRingPool) acquire(asFD int32, addr hostarch.Addr) *hemiGvisorRingLane {
+	if lane := p.tryAcquire(asFD, addr); lane != nil {
 		return lane
 	}
 
 	p.waitMu.Lock()
 	p.waiters.Add(1)
 	for {
-		if lane := p.tryAcquire(mmid, addr); lane != nil {
+		if lane := p.tryAcquire(asFD, addr); lane != nil {
 			p.waiters.Add(-1)
 			p.waitMu.Unlock()
 			return lane
@@ -768,9 +751,9 @@ func hemiGvisorSetupRingLane(deviceFD int32) (*hemiGvisorRingLane, error) {
 	return &hemiGvisorRingLane{ringID: setup.RingID, mapping: mapping}, nil
 }
 
-func hemiGvisorRawRingEnter(deviceFD int32, enter *linux.HemiUserspaceRingEnter) unix.Errno {
+func hemiGvisorRawRingEnter(asFD int32, enter *linux.HemiUserspaceRingEnter) unix.Errno {
 	return hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(deviceFD), uintptr(linux.HEMI_USERSPACE_ENTER_RING),
+		unix.SYS_IOCTL, uintptr(asFD), uintptr(linux.HEMI_USERSPACE_ENTER_RING),
 		uintptr(unsafe.Pointer(enter)), 0, 0, 0)
 }
 
@@ -784,24 +767,24 @@ func (l *hemiGvisorRingLane) data(index, length int) []byte {
 	return l.mapping[offset : offset+length]
 }
 
-func (l *hemiGvisorRingLane) transfer(deviceFD int32, mmid uint64, addr hostarch.Addr, data []byte, op uint16, enterFn hemiGvisorRingEnterFunc) (int, error) {
-	return l.transferData(deviceFD, mmid, addr, data, op, true, enterFn)
+func (l *hemiGvisorRingLane) transfer(asFD int32, addr hostarch.Addr, data []byte, op uint16, enterFn hemiGvisorRingEnterFunc) (int, error) {
+	return l.transferData(asFD, addr, data, op, true, enterFn)
 }
 
 // transferInPlace transfers data already stored in, or to be consumed directly
 // from, the lane's shared data area. Keeping the platform bounce buffer as the
 // safemem Reader/Writer buffer avoids copying through a second Go slice.
-func (l *hemiGvisorRingLane) transferInPlace(deviceFD int32, mmid uint64, addr hostarch.Addr, data []byte, op uint16, enterFn hemiGvisorRingEnterFunc) (int, error) {
+func (l *hemiGvisorRingLane) transferInPlace(asFD int32, addr hostarch.Addr, data []byte, op uint16, enterFn hemiGvisorRingEnterFunc) (int, error) {
 	if len(data) == 0 {
 		return 0, nil
 	}
 	if len(data) > hemiGvisorRingBatchBytes || &data[0] != &l.mapping[hemiGvisorRingDataOffset] {
 		return 0, fmt.Errorf("HEMI gVisor in-place ring transfer received a non-lane buffer")
 	}
-	return l.transferData(deviceFD, mmid, addr, data, op, false, enterFn)
+	return l.transferData(asFD, addr, data, op, false, enterFn)
 }
 
-func (l *hemiGvisorRingLane) transferData(deviceFD int32, mmid uint64, addr hostarch.Addr, data []byte, op uint16, bounce bool, enterFn hemiGvisorRingEnterFunc) (int, error) {
+func (l *hemiGvisorRingLane) transferData(asFD int32, addr hostarch.Addr, data []byte, op uint16, bounce bool, enterFn hemiGvisorRingEnterFunc) (int, error) {
 	var done int
 	for done < len(data) {
 		batchLen := min(len(data)-done, hemiGvisorRingBatchBytes)
@@ -824,10 +807,9 @@ func (l *hemiGvisorRingLane) transferData(deviceFD int32, mmid uint64, addr host
 
 		enter := linux.HemiUserspaceRingEnter{
 			RingID: l.ringID,
-			MMID:   mmid,
 			Count:  uint32(count),
 		}
-		if errno := enterFn(deviceFD, &enter); errno != 0 {
+		if errno := enterFn(asFD, &enter); errno != 0 {
 			// The ENTER ABI guarantees that an ioctl error is returned before
 			// processing this batch, so callers may retry only its suffix via
 			// the legacy portal.
@@ -860,122 +842,109 @@ func hemiGvisorUseRing(length int) bool {
 // tryRingTransfer falls back only when the transfer is too small or ring setup
 // is unavailable. An eligible transfer waits for a lane instead of spilling
 // into the contended scalar portal when all lanes are temporarily busy.
-func (d *hemiGvisorDeviceState) tryRingTransfer(mmid uint64, addr hostarch.Addr, data []byte, op uint16) (int, error, bool) {
+func (d *hemiGvisorDeviceState) tryRingTransfer(asFD int32, addr hostarch.Addr, data []byte, op uint16) (int, error, bool) {
 	if d == nil || d.ringPool == nil || !hemiGvisorUseRing(len(data)) {
 		return 0, nil, false
 	}
-	lane := d.ringPool.acquire(mmid, addr)
-	n, err := lane.transfer(d.fd, mmid, addr, data, op, hemiGvisorRawRingEnter)
+	lane := d.ringPool.acquire(asFD, addr)
+	n, err := lane.transfer(asFD, addr, data, op, hemiGvisorRawRingEnter)
 	d.ringPool.release(lane)
 	return n, err, true
 }
 
-// hemiGvisorPrepareAddressSpace records the unbound Host subprocess selected
-// for this AddressSpace. HEMI state is created later by either
-// InitializeAddressSpace or ForkAddressSpaceFrom.
+// hemiGvisorPrepareAddressSpace accepts either a new subprocess or a cleared
+// subprocess whose Host mm still has its original HEMI binding.
 func (s *subprocess) hemiGvisorPrepareAddressSpace() error {
 	device := hemiGvisorCurrentDevice()
-	if device == nil {
+	if s.hemiGvisorPoisoned {
+		return fmt.Errorf("HEMI gVisor subprocess is not reusable")
+	}
+	if device == nil && s.hemiGvisorASFD < 0 {
 		return nil
 	}
-
 	s.syscallThreadMu.Lock()
 	t := s.syscallThread
 	s.syscallThreadMu.Unlock()
 	if t == nil || t.thread == nil {
 		return fmt.Errorf("HEMI gVisor subprocess has no host thread")
 	}
-
-	if s.hemiGvisorMMID != 0 {
-		return fmt.Errorf("HEMI gVisor pooled subprocess still has active MMID %d",
-			s.hemiGvisorMMID)
+	if s.hemiGvisorASFD >= 0 &&
+		(s.hemiGvisorDevice != device || s.hemiGvisorTGID != int32(t.thread.tgid)) {
+		s.hemiGvisorPoisoned = true
+		return fmt.Errorf("HEMI gVisor cannot change a bound subprocess's identity")
 	}
 	s.hemiGvisorDevice = device
 	s.hemiGvisorTGID = int32(t.thread.tgid)
 	return nil
 }
 
-// hemiGvisorReleaseAddressSpace also covers a subprocess that died before
-// it could be returned to the pool; FREE_MM is idempotent.
-func (s *subprocess) hemiGvisorReleaseAddressSpace() {
-	if err := s.hemiGvisorFreeMM(); err != nil {
-		log.Warningf("HEMI gVisor failed to free AddressSpace: %v", err)
-		// Keep the target identity and MMID so that a pooled subprocess
-		// cannot be mistaken for an empty AddressSpace. A subsequent acquire
-		// will reject it and Release will retry the idempotent FREE_MM.
-		return
-	}
-	s.hemiGvisorTGID = 0
-	s.hemiGvisorDevice = nil
-}
-
-// InitializeAddressSpace implements platform.AddressSpaceInitializer for a new,
-// empty guest address space.
+// InitializeAddressSpace implements platform.AddressSpaceInitializer.
+// A pooled subprocess is already initialized and was cleared before pooling.
 func (s *subprocess) InitializeAddressSpace() error {
 	device := s.hemiGvisorDevice
-	if device == nil {
+	if device == nil || s.hemiGvisorASFD >= 0 {
 		return nil
 	}
-	if s.hemiGvisorTGID <= 0 || s.hemiGvisorMMID != 0 {
-		return fmt.Errorf("HEMI gVisor alloc has invalid target/MMID %d/%d",
-			s.hemiGvisorTGID, s.hemiGvisorMMID)
+	if s.hemiGvisorTGID <= 0 {
+		return fmt.Errorf("HEMI gVisor init has invalid target %d", s.hemiGvisorTGID)
 	}
-	mmid, err := device.allocateMMID()
-	if err != nil {
-		return err
+	req := linux.HemiUserspaceInitMM{
+		TargetTGID: s.hemiGvisorTGID, TargetDeviceFD: device.fd,
 	}
-
-	req := linux.HemiUserspaceAllocMM{
-		MMID:           mmid,
-		TargetTGID:     s.hemiGvisorTGID,
-		TargetDeviceFD: device.fd,
-	}
-	// The Host may retain its reservation even if later core setup fails.
+	// Even failed construction may leave the sealed native reservation.
 	s.hemiGvisorReserved = true
-	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(device.fd), uintptr(linux.HEMI_USERSPACE_ALLOC_MM),
+	asFD, errno := hostsyscall.RawSyscall6(
+		unix.SYS_IOCTL, uintptr(device.fd), uintptr(linux.HEMI_USERSPACE_INIT_MM),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	if errno != 0 {
-		return fmt.Errorf("HEMI gVisor alloc mm ioctl for tgid %d: %w",
-			s.hemiGvisorTGID, errno)
+		return fmt.Errorf("HEMI gVisor init mm ioctl for tgid %d: %w", s.hemiGvisorTGID, errno)
 	}
-	s.hemiGvisorMMID = mmid
+	s.hemiGvisorASFD = int32(asFD)
 	return nil
 }
 
-// hemiGvisorFreeMM revokes portals and releases all Host state for the
-// current AddressSpace. Its caller has already quiesced use of this AddressSpace;
-// the Host adaptor relies on that invariant and FREE_MM is idempotent.
-func (s *subprocess) hemiGvisorFreeMM() error {
-	device := s.hemiGvisorDevice
-	mmid := s.hemiGvisorMMID
-	if mmid == 0 {
+// hemiGvisorClearMM resets mappings and brk without destroying the binding or
+// alias cache. The caller has quiesced the old application's AddressSpaceIO.
+func (s *subprocess) hemiGvisorClearMM() error {
+	if s.hemiGvisorASFD < 0 {
 		return nil
 	}
+	device := s.hemiGvisorDevice
 	if device == nil {
-		return fmt.Errorf("HEMI gVisor MMID %d has no control device", mmid)
+		return fmt.Errorf("HEMI gVisor AS FD %d has no control device", s.hemiGvisorASFD)
 	}
-	cache := s.hemiGvisorHotAlias.Swap(nil)
-	s.hemiGvisorHotAliasAdmission.Store(0)
-	if cache != nil && len(cache.mapping) != 0 {
-		if err := memutil.UnmapSlice(cache.mapping); err != nil {
-			log.Debugf("HEMI hot alias unmap for MMID %d: %v", mmid, err)
-		}
-	}
-	req := linux.HemiUserspaceFreeMM{MMID: mmid}
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(device.fd), uintptr(linux.HEMI_USERSPACE_FREE_MM),
-		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
+		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_CLEAR_MM),
+		0, 0, 0, 0)
 	if errno != 0 {
-		return fmt.Errorf("HEMI gVisor free mm ioctl for MMID %d: %w", mmid, errno)
+		return fmt.Errorf("HEMI gVisor clear mm ioctl for AS FD %d: %w", s.hemiGvisorASFD, errno)
 	}
-	s.hemiGvisorMMID = 0
 	device.notifyReleaseDrain()
 	return nil
 }
 
-// ForkAddressSpaceFrom implements platform.AddressSpaceForker. The destination
-// subprocess is still unbound, so FORK_MM creates its first HEMI state directly.
+// The mapping is kept across CLEAR; only a dead or unusable subprocess drops it.
+// Native mm exit performs final Host-side VMAR/root destruction.
+func (s *subprocess) hemiGvisorDropAliasWindow() {
+	cache := s.hemiGvisorHotAlias.Swap(nil)
+	if cache != nil && len(cache.mapping) != 0 {
+		if err := memutil.UnmapSlice(cache.mapping); err != nil {
+			log.Debugf("HEMI hot alias unmap for AS FD %d: %v", s.hemiGvisorASFD, err)
+		}
+	}
+}
+
+// The caller has quiesced AddressSpaceIO and will not reuse this subprocess.
+func (s *subprocess) hemiGvisorCloseAS() {
+	s.hemiGvisorDropAliasWindow()
+	if s.hemiGvisorASFD >= 0 {
+		unix.Close(int(s.hemiGvisorASFD))
+		s.hemiGvisorASFD = -1
+	}
+}
+
+// ForkAddressSpaceFrom implements platform.AddressSpaceForker. The target
+// keeps its own binding/root, whether newly initialized or obtained from the pool.
 func (s *subprocess) ForkAddressSpaceFrom(source platform.AddressSpace) error {
 	parent, ok := source.(*subprocess)
 	if !ok {
@@ -987,30 +956,21 @@ func (s *subprocess) ForkAddressSpaceFrom(source platform.AddressSpace) error {
 	if parent.hemiGvisorDevice == nil || parent.hemiGvisorDevice != s.hemiGvisorDevice {
 		return fmt.Errorf("HEMI gVisor fork uses different parent and child devices")
 	}
-	if !parent.hemiGvisorActive() || s.hemiGvisorTGID <= 0 || s.hemiGvisorMMID != 0 {
-		return fmt.Errorf("HEMI gVisor fork has invalid parent/child state %d/%d/%d",
-			parent.hemiGvisorMMID, s.hemiGvisorTGID, s.hemiGvisorMMID)
+	if !parent.hemiGvisorActive() {
+		return fmt.Errorf("HEMI gVisor fork source is not initialized")
 	}
-	childMMID, err := s.hemiGvisorDevice.allocateMMID()
-	if err != nil {
+	if err := s.InitializeAddressSpace(); err != nil {
 		return err
 	}
-
-	req := linux.HemiUserspaceForkMM{
-		ParentMMID:     parent.hemiGvisorMMID,
-		ChildMMID:      childMMID,
-		TargetTGID:     s.hemiGvisorTGID,
-		TargetDeviceFD: s.hemiGvisorDevice.fd,
+	req := linux.HemiUserspaceForkIntoMM{
+		ParentFD: parent.hemiGvisorASFD,
 	}
-	s.hemiGvisorReserved = true
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(s.hemiGvisorDevice.fd), uintptr(linux.HEMI_USERSPACE_FORK_MM),
+		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_FORK_INTO_MM),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	if errno != 0 {
-		return fmt.Errorf("HEMI gVisor fork mm ioctl for parent MMID %d and child tgid %d: %w",
-			parent.hemiGvisorMMID, s.hemiGvisorTGID, errno)
+		return fmt.Errorf("HEMI gVisor fork into AS FD %d: %w", s.hemiGvisorASFD, errno)
 	}
-	s.hemiGvisorMMID = childMMID
 	return nil
 }
 
@@ -1050,7 +1010,7 @@ func hemiGvisorNativeCleanupRanges(ar hostarch.AddrRange, reserved bool) [2]host
 }
 
 func (s *subprocess) hemiGvisorActive() bool {
-	return s.hemiGvisorTGID > 0 && s.hemiGvisorMMID != 0
+	return s.hemiGvisorTGID > 0 && s.hemiGvisorASFD >= 0
 }
 
 func hemiGvisorContainsUserMem(addr hostarch.Addr, length uint64) bool {
@@ -1076,14 +1036,13 @@ func (s *subprocess) hemiGvisorUserMem(addr hostarch.Addr, data []byte, access u
 	}
 
 	req := linux.HemiUserspaceAccess{
-		MMID:    s.hemiGvisorMMID,
 		Addr:    uint64(addr),
 		UserBuf: uint64(uintptr(unsafe.Pointer(&data[0]))),
 		Len:     uint64(len(data)),
 		Access:  access,
 	}
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(device.fd), uintptr(linux.HEMI_USERSPACE_ACCESS),
+		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_ACCESS),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	runtime.KeepAlive(data)
 	if errno != 0 {
@@ -1170,7 +1129,7 @@ func hemiGvisorContainsUserMemSeq(ars hostarch.AddrRangeSeq) bool {
 // hemiGvisorAcquireRingLane waits for a reusable shared bounce buffer without
 // invoking the stream. AddressSpaceIOUnavailable is returned only before the
 // stream is consumed, when the range or device cannot use the ring at all.
-func (s *subprocess) hemiGvisorAcquireRingLane(ars hostarch.AddrRangeSeq) (*hemiGvisorDeviceState, *hemiGvisorRingLane, uint64, error) {
+func (s *subprocess) hemiGvisorAcquireRingLane(ars hostarch.AddrRangeSeq) (*hemiGvisorDeviceState, *hemiGvisorRingLane, int32, error) {
 	if !hemiGvisorContainsUserMemSeq(ars) {
 		return nil, nil, 0, platform.AddressSpaceIOUnavailable{}
 	}
@@ -1186,15 +1145,15 @@ func (s *subprocess) hemiGvisorAcquireRingLane(ars hostarch.AddrRangeSeq) (*hemi
 			break
 		}
 	}
-	lane := device.ringPool.acquire(s.hemiGvisorMMID, addr)
-	return device, lane, s.hemiGvisorMMID, nil
+	lane := device.ringPool.acquire(s.hemiGvisorASFD, addr)
+	return device, lane, s.hemiGvisorASFD, nil
 }
 
-func (s *subprocess) hemiGvisorTransferRingInPlace(device *hemiGvisorDeviceState, lane *hemiGvisorRingLane, mmid uint64, addr hostarch.Addr, data []byte, op uint16, enterFn hemiGvisorRingEnterFunc) (int, error) {
-	if !s.hemiGvisorActive() || s.hemiGvisorDevice != device || s.hemiGvisorMMID != mmid {
+func (s *subprocess) hemiGvisorTransferRingInPlace(device *hemiGvisorDeviceState, lane *hemiGvisorRingLane, asFD int32, addr hostarch.Addr, data []byte, op uint16, enterFn hemiGvisorRingEnterFunc) (int, error) {
+	if !s.hemiGvisorActive() || s.hemiGvisorDevice != device || s.hemiGvisorASFD != asFD {
 		return 0, &platform.AddressSpaceIOStreamError{Err: fmt.Errorf("HEMI gVisor address space changed during ring transfer")}
 	}
-	n, err := lane.transferInPlace(device.fd, mmid, addr, data, op, enterFn)
+	n, err := lane.transferInPlace(asFD, addr, data, op, enterFn)
 	if err != nil {
 		return n, &platform.AddressSpaceIOStreamError{Err: err}
 	}
@@ -1311,7 +1270,7 @@ func (s *subprocess) copyOutFromIter(ars hostarch.AddrRangeSeq, src safemem.Read
 	if n, err, ok := s.hemiGvisorTryHotAliasCopyOutFromIter(ars, src, handleFault); ok {
 		return n, err
 	}
-	device, lane, mmid, err := s.hemiGvisorAcquireRingLane(ars)
+	device, lane, asFD, err := s.hemiGvisorAcquireRingLane(ars)
 	if err != nil {
 		return 0, err
 	}
@@ -1335,7 +1294,7 @@ func (s *subprocess) copyOutFromIter(ars hostarch.AddrRangeSeq, src safemem.Read
 			pending := n
 			for pending != 0 {
 				progress, targetErr := s.hemiGvisorTransferRingInPlace(
-					device, lane, mmid, ar.Start+hostarch.Addr(n-pending), buf[:pending],
+					device, lane, asFD, ar.Start+hostarch.Addr(n-pending), buf[:pending],
 					linux.HEMI_USERSPACE_RING_OP_WRITE, enterFn)
 				pending -= progress
 				done += int64(progress)
@@ -1418,7 +1377,7 @@ func (s *subprocess) copyInToIter(ars hostarch.AddrRangeSeq, dst safemem.Writer,
 	if n, err, ok := s.hemiGvisorTryHotAliasCopyInToIter(ars, dst, handleFault); ok {
 		return n, err
 	}
-	device, lane, mmid, err := s.hemiGvisorAcquireRingLane(ars)
+	device, lane, asFD, err := s.hemiGvisorAcquireRingLane(ars)
 	if err != nil {
 		return 0, err
 	}
@@ -1434,7 +1393,7 @@ func (s *subprocess) copyInToIter(ars hostarch.AddrRangeSeq, dst safemem.Writer,
 		}
 		want := min(int(ar.Length()), len(buf))
 		copied, targetErr := s.hemiGvisorTransferRingInPlace(
-			device, lane, mmid, ar.Start, buf[:want], linux.HEMI_USERSPACE_RING_OP_READ, enterFn)
+			device, lane, asFD, ar.Start, buf[:want], linux.HEMI_USERSPACE_RING_OP_READ, enterFn)
 		if copied == 0 {
 			if faultAddr, ok := hemiGvisorFileFaultAddr(targetErr); ok && handleFault != nil {
 				if err := handleFault(faultAddr, hostarch.Read); err != nil {
@@ -1500,13 +1459,12 @@ func (s *subprocess) EnsureAccess(addr hostarch.Addr, length uint64, at hostarch
 	}
 
 	req := linux.HemiUserspaceProbeUser{
-		MMID:   s.hemiGvisorMMID,
 		Addr:   uint64(addr),
 		Len:    length,
 		Access: access,
 	}
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(device.fd), uintptr(linux.HEMI_USERSPACE_PROBE_USER),
+		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_PROBE_USER),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	if errno != 0 {
 		return req.Done, fmt.Errorf("HEMI gVisor probe user ioctl: %w", errno)
@@ -1551,7 +1509,7 @@ func (s *subprocess) hemiGvisorCopy(addr hostarch.Addr, buf []byte, access uint3
 	var done int
 	if device := s.hemiGvisorDevice; device != nil && s.hemiGvisorActive() {
 		if n, err, ok := device.tryRingTransfer(
-			s.hemiGvisorMMID, addr, buf, op); ok {
+			s.hemiGvisorASFD, addr, buf, op); ok {
 			done += n
 			var enterErr *hemiGvisorRingEnterError
 			if err == nil || !errors.As(err, &enterErr) {
@@ -1673,12 +1631,11 @@ func (s *subprocess) SharedFutexKey(addr hostarch.Addr) (uint64, error) {
 		return 0, nil
 	}
 	req := linux.HemiUserspaceFutexKey{
-		MMID:   s.hemiGvisorMMID,
 		Addr:   uint64(addr),
 		Access: linux.HEMI_USERSPACE_ACCESS_READ,
 	}
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(device.fd), uintptr(linux.HEMI_USERSPACE_FUTEX_KEY),
+		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_FUTEX_KEY),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	if errno != 0 {
 		return 0, errno
@@ -1702,14 +1659,13 @@ func (s *subprocess) hemiGvisorAtomicUint32(addr hostarch.Addr, op, old, new uin
 	}
 
 	req := linux.HemiUserspaceAtomicU32{
-		MMID: s.hemiGvisorMMID,
 		Addr: uint64(addr),
 		Op:   op,
 		Old:  old,
 		New:  new,
 	}
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(device.fd), uintptr(linux.HEMI_USERSPACE_ATOMIC_U32),
+		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_ATOMIC_U32),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	if errno == 0 {
 		return req.Value, nil
@@ -2011,18 +1967,15 @@ func (s *subprocess) ResolveFileFault(ctx context.Context, addr hostarch.Addr, a
 	}
 
 	req := linux.HemiUserspaceFileFault{
-		MMID:           s.hemiGvisorMMID,
-		Addr:           uint64(addr),
-		ErrorCode:      hemiGvisorPageFaultErrorCode(at),
-		Phase:          linux.HEMI_USERSPACE_FILE_FAULT_QUERY,
-		TargetTGID:     s.hemiGvisorTGID,
-		TargetDeviceFD: device.fd,
+		Addr:      uint64(addr),
+		ErrorCode: hemiGvisorPageFaultErrorCode(at),
+		Phase:     linux.HEMI_USERSPACE_FILE_FAULT_QUERY,
 	}
 	if ignorePermissions {
 		req.ErrorCode |= linux.HEMI_USERSPACE_PF_IGNORE_PERMISSIONS
 	}
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(device.fd), uintptr(linux.HEMI_USERSPACE_FILE_FAULT),
+		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_FILE_FAULT),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	if errno != 0 {
 		return false, fmt.Errorf("HEMI gVisor file fault query ioctl: %w", errno)
@@ -2070,7 +2023,7 @@ func (s *subprocess) ResolveFileFault(ctx context.Context, addr hostarch.Addr, a
 	req.NumPages = uint32(len(pages))
 	copy(req.Pages[:], pages)
 	errno = hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(device.fd), uintptr(linux.HEMI_USERSPACE_FILE_FAULT),
+		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_FILE_FAULT),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	runtime.KeepAlive(pages)
 	if errno != 0 {
@@ -2129,7 +2082,6 @@ func (s *subprocess) MapPrivateFile(ctx context.Context, addr hostarch.Addr, len
 		return 0, true, err
 	}
 	req := linux.HemiUserspaceMapFile{
-		MMID: s.hemiGvisorMMID,
 		Args: [6]uint64{
 			uint64(addr),
 			length,
@@ -2138,13 +2090,11 @@ func (s *subprocess) MapPrivateFile(ctx context.Context, addr hostarch.Addr, len
 			uint64(int64(guestFD)),
 			offset,
 		},
-		FileToken:      fileToken,
-		InodeToken:     inodeToken,
-		TargetTGID:     s.hemiGvisorTGID,
-		TargetDeviceFD: device.fd,
+		FileToken:  fileToken,
+		InodeToken: inodeToken,
 	}
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(device.fd), uintptr(linux.HEMI_USERSPACE_MAP_FILE),
+		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_MAP_FILE),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	if errno != 0 {
 		device.rollbackFileTokens(ctx, fileToken, inodeToken)

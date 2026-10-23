@@ -103,24 +103,6 @@ func (f *hemiGvisorTestFile) FD() int {
 	return f.fd
 }
 
-func TestHemiGvisorAllocateMMID(t *testing.T) {
-	device := &hemiGvisorDeviceState{}
-	for _, want := range []uint64{1, 2} {
-		got, err := device.allocateMMID()
-		if err != nil {
-			t.Fatalf("allocateMMID: %v", err)
-		}
-		if got != want {
-			t.Fatalf("allocateMMID = %d, want %d", got, want)
-		}
-	}
-
-	device.nextMMID = math.MaxUint64
-	if got, err := device.allocateMMID(); err == nil || got != 0 {
-		t.Fatalf("exhausted allocateMMID = (%d, %v), want (0, error)", got, err)
-	}
-}
-
 func TestHemiGvisorFileTokenOwnership(t *testing.T) {
 	ctx := context.Background()
 	provider := &hemiGvisorTestMapping{}
@@ -421,7 +403,7 @@ func TestHemiGvisorAddressSpaceIOApplicablePrefix(t *testing.T) {
 		{name: "above range", ar: hostarch.AddrRange{Start: end, End: end + 1}, wantLength: 1},
 	}
 
-	s := subprocess{hemiGvisorTGID: 1, hemiGvisorMMID: 1}
+	s := subprocess{hemiGvisorTGID: 1, hemiGvisorASFD: 1}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			gotLength, gotApplicable := s.AddressSpaceIOApplicablePrefix(test.ar)
@@ -431,7 +413,7 @@ func TestHemiGvisorAddressSpaceIOApplicablePrefix(t *testing.T) {
 		})
 	}
 
-	inactive := subprocess{}
+	inactive := subprocess{hemiGvisorASFD: -1}
 	ar := hostarch.AddrRange{Start: start, End: start + 1}
 	if gotLength, gotApplicable := inactive.AddressSpaceIOApplicablePrefix(ar); gotLength != ar.Length() || gotApplicable {
 		t.Fatalf("inactive AddressSpaceIOApplicablePrefix(%v) = (%d, %t), want (%d, false)", ar, gotLength, gotApplicable, ar.Length())
@@ -439,8 +421,8 @@ func TestHemiGvisorAddressSpaceIOApplicablePrefix(t *testing.T) {
 }
 
 func TestHemiGvisorKeepSyscallUnpatched(t *testing.T) {
-	inactive := subprocess{}
-	active := subprocess{hemiGvisorTGID: 1, hemiGvisorMMID: 1}
+	inactive := subprocess{hemiGvisorASFD: -1}
+	active := subprocess{hemiGvisorTGID: 1, hemiGvisorASFD: 1}
 	for _, sysno := range []uintptr{
 		unix.SYS_MMAP,
 		unix.SYS_MUNMAP,
@@ -489,11 +471,22 @@ func TestHemiGvisorUserMemResult(t *testing.T) {
 }
 
 func TestHemiGvisorRingABILayout(t *testing.T) {
+	for name, size := range map[string]struct{ got, want uintptr }{
+		"access":        {unsafe.Sizeof(linux.HemiUserspaceAccess{}), 40},
+		"atomic":        {unsafe.Sizeof(linux.HemiUserspaceAtomicU32{}), 32},
+		"probe":         {unsafe.Sizeof(linux.HemiUserspaceProbeUser{}), 32},
+		"alias setup":   {unsafe.Sizeof(linux.HemiUserspaceHotAliasSetup{}), 24},
+		"alias resolve": {unsafe.Sizeof(linux.HemiUserspaceHotAliasResolve{}), 32},
+	} {
+		if size.got != size.want {
+			t.Errorf("%s size = %d, want %d", name, size.got, size.want)
+		}
+	}
 	key := linux.HemiUserspaceFutexKey{}
-	if unsafe.Sizeof(key) != 32 || key.SizeBytes() != 32 ||
-		unsafe.Offsetof(key.Access) != 16 || unsafe.Offsetof(key.Key) != 24 ||
+	if unsafe.Sizeof(key) != 24 || key.SizeBytes() != 24 ||
+		unsafe.Offsetof(key.Access) != 8 || unsafe.Offsetof(key.Key) != 16 ||
 		linux.HEMI_USERSPACE_ENABLE_SHARED != 0x480f ||
-		linux.HEMI_USERSPACE_FUTEX_KEY != 0xc0204810 {
+		linux.HEMI_USERSPACE_FUTEX_KEY != 0xc0184810 {
 		t.Fatalf("shared futex UAPI layout/ioctl mismatch: %+v", key)
 	}
 	setup := linux.HemiUserspaceRingSetup{}
@@ -523,32 +516,29 @@ func TestHemiGvisorRingABILayout(t *testing.T) {
 	}
 
 	enter := linux.HemiUserspaceRingEnter{}
-	if got, want := unsafe.Sizeof(enter), uintptr(24); got != want {
+	if got, want := unsafe.Sizeof(enter), uintptr(16); got != want {
 		t.Fatalf("sizeof(HemiUserspaceRingEnter) = %d, want %d", got, want)
 	}
-	if got, want := unsafe.Offsetof(enter.Reserved), uintptr(20); got != want {
+	if got, want := unsafe.Offsetof(enter.Reserved), uintptr(12); got != want {
 		t.Fatalf("offsetof(HemiUserspaceRingEnter.Reserved) = %d, want %d", got, want)
 	}
 
-	alloc := linux.HemiUserspaceAllocMM{}
-	if got, want := unsafe.Sizeof(alloc), uintptr(16); got != want {
-		t.Fatalf("sizeof(HemiUserspaceAllocMM) = %d, want %d", got, want)
+	alloc := linux.HemiUserspaceInitMM{}
+	if got, want := unsafe.Sizeof(alloc), uintptr(8); got != want {
+		t.Fatalf("sizeof(HemiUserspaceInitMM) = %d, want %d", got, want)
 	}
-	if got, want := unsafe.Offsetof(alloc.MMID), uintptr(0); got != want {
-		t.Fatalf("offsetof(HemiUserspaceAllocMM.MMID) = %d, want %d", got, want)
+	if got, want := unsafe.Offsetof(alloc.TargetTGID), uintptr(0); got != want {
+		t.Fatalf("offsetof(HemiUserspaceInitMM.TargetTGID) = %d, want %d", got, want)
 	}
 
-	fork := linux.HemiUserspaceForkMM{}
-	if got, want := unsafe.Sizeof(fork), uintptr(24); got != want {
-		t.Fatalf("sizeof(HemiUserspaceForkMM) = %d, want %d", got, want)
+	fork := linux.HemiUserspaceForkIntoMM{}
+	if got, want := unsafe.Sizeof(fork), uintptr(8); got != want {
+		t.Fatalf("sizeof(HemiUserspaceForkIntoMM) = %d, want %d", got, want)
 	}
-	if got, want := unsafe.Offsetof(fork.ChildMMID), uintptr(8); got != want {
-		t.Fatalf("offsetof(HemiUserspaceForkMM.ChildMMID) = %d, want %d", got, want)
+	if got, want := unsafe.Offsetof(fork.Reserved), uintptr(4); got != want {
+		t.Fatalf("offsetof(HemiUserspaceForkIntoMM.Reserved) = %d, want %d", got, want)
 	}
-	if got, want := unsafe.Sizeof(linux.HemiUserspaceFreeMM{}), uintptr(8); got != want {
-		t.Fatalf("sizeof(HemiUserspaceFreeMM) = %d, want %d", got, want)
-	}
-	if got, want := unsafe.Sizeof(linux.HemiUserspaceMapFile{}), uintptr(96); got != want {
+	if got, want := unsafe.Sizeof(linux.HemiUserspaceMapFile{}), uintptr(80); got != want {
 		t.Fatalf("sizeof(HemiUserspaceMapFile) = %d, want %d", got, want)
 	}
 	filePage := linux.HemiUserspaceFilePage{}
@@ -566,13 +556,13 @@ func TestHemiGvisorRingABILayout(t *testing.T) {
 	if got, want := unsafe.Offsetof(invalidate.Ticket), uintptr(24); got != want {
 		t.Fatalf("offsetof(HemiUserspaceFileInvalidate.Ticket) = %d, want %d", got, want)
 	}
-	if got, want := unsafe.Sizeof(fileFault), uintptr(336); got != want {
+	if got, want := unsafe.Sizeof(fileFault), uintptr(320); got != want {
 		t.Fatalf("sizeof(HemiUserspaceFileFault) = %d, want %d", got, want)
 	}
-	if got, want := unsafe.Offsetof(fileFault.PageSource), uintptr(52); got != want {
+	if got, want := unsafe.Offsetof(fileFault.PageSource), uintptr(44); got != want {
 		t.Fatalf("offsetof(HemiUserspaceFileFault.PageSource) = %d, want %d", got, want)
 	}
-	if got, want := unsafe.Offsetof(fileFault.CookieInstance), uintptr(320); got != want {
+	if got, want := unsafe.Offsetof(fileFault.CookieInstance), uintptr(304); got != want {
 		t.Fatalf("offsetof(HemiUserspaceFileFault.CookieInstance) = %d, want %d", got, want)
 	}
 	releaseRing := linux.HemiUserspaceReleaseRing{}
@@ -644,18 +634,17 @@ func TestHemiGvisorRingPoolLeasesLanesIndependently(t *testing.T) {
 func TestHemiGvisorRingReadBatches(t *testing.T) {
 	lane := newTestHemiGvisorRingLane()
 	const (
-		deviceFD = int32(7)
-		mmid     = uint64(23)
-		base     = hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
+		asFD = int32(23)
+		base = hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
 	)
 	dst := make([]byte, hemiGvisorRingBatchBytes+123)
 	enterCalls := 0
 	totalDescriptors := 0
-	n, err := lane.transfer(deviceFD, mmid, base, dst, linux.HEMI_USERSPACE_RING_OP_READ,
+	n, err := lane.transfer(asFD, base, dst, linux.HEMI_USERSPACE_RING_OP_READ,
 		func(gotFD int32, enter *linux.HemiUserspaceRingEnter) unix.Errno {
 			enterCalls++
-			if gotFD != deviceFD || enter.RingID != lane.ringID || enter.MMID != mmid || enter.Reserved != 0 {
-				t.Errorf("ENTER = (fd:%d, %+v), want fd:%d ring:%d mmid:%d", gotFD, *enter, deviceFD, lane.ringID, mmid)
+			if gotFD != asFD || enter.RingID != lane.ringID || enter.Reserved != 0 {
+				t.Errorf("ENTER = (fd:%d, %+v), want fd:%d ring:%d", gotFD, *enter, asFD, lane.ringID)
 			}
 			if enter.Count == 0 || enter.Count > hemiGvisorRingEntries {
 				t.Fatalf("ENTER count = %d, want 1..%d", enter.Count, hemiGvisorRingEntries)
@@ -700,7 +689,7 @@ func TestHemiGvisorRingWriteAndPartialRead(t *testing.T) {
 		}
 		enterCalls := 0
 		offset := 0
-		n, err := lane.transfer(3, 5, base, src, linux.HEMI_USERSPACE_RING_OP_WRITE,
+		n, err := lane.transfer(3, base, src, linux.HEMI_USERSPACE_RING_OP_WRITE,
 			func(_ int32, enter *linux.HemiUserspaceRingEnter) unix.Errno {
 				enterCalls++
 				for i := 0; i < int(enter.Count); i++ {
@@ -729,7 +718,7 @@ func TestHemiGvisorRingWriteAndPartialRead(t *testing.T) {
 		lane := newTestHemiGvisorRingLane()
 		dst := bytes.Repeat([]byte{0xcc}, 3*hemiGvisorRingSlotBytes)
 		const partial = 37
-		n, err := lane.transfer(3, 5, base, dst, linux.HEMI_USERSPACE_RING_OP_READ,
+		n, err := lane.transfer(3, base, dst, linux.HEMI_USERSPACE_RING_OP_READ,
 			func(_ int32, enter *linux.HemiUserspaceRingEnter) unix.Errno {
 				if enter.Count != 3 {
 					t.Fatalf("ENTER count = %d, want 3", enter.Count)
@@ -766,7 +755,7 @@ func TestHemiGvisorRingWriteAndPartialRead(t *testing.T) {
 		lane := newTestHemiGvisorRingLane()
 		src := make([]byte, 3*hemiGvisorRingSlotBytes)
 		const partial = 37
-		n, err := lane.transfer(3, 5, base, src, linux.HEMI_USERSPACE_RING_OP_WRITE,
+		n, err := lane.transfer(3, base, src, linux.HEMI_USERSPACE_RING_OP_WRITE,
 			func(_ int32, enter *linux.HemiUserspaceRingEnter) unix.Errno {
 				if enter.Count != 3 {
 					t.Fatalf("ENTER count = %d, want 3", enter.Count)
@@ -803,7 +792,7 @@ func TestHemiGvisorRingEnterErrorIsReturned(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			lane := newTestHemiGvisorRingLane()
 			called := 0
-			n, err := lane.transfer(3, 5, hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START), make([]byte, test.length), linux.HEMI_USERSPACE_RING_OP_READ,
+			n, err := lane.transfer(3, hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START), make([]byte, test.length), linux.HEMI_USERSPACE_RING_OP_READ,
 				func(_ int32, enter *linux.HemiUserspaceRingEnter) unix.Errno {
 					called++
 					if called == test.failCall {
@@ -827,7 +816,7 @@ func TestHemiGvisorAddressSpaceIOIterUsesRingBuffer(t *testing.T) {
 	ringPool := newTestHemiGvisorRingPool(lane)
 	const (
 		deviceFD = int32(3)
-		mmid     = uint64(5)
+		asFD     = int32(5)
 		base     = hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
 	)
 	length := hemiGvisorRingBatchBytes + 123
@@ -839,8 +828,8 @@ func TestHemiGvisorAddressSpaceIOIterUsesRingBuffer(t *testing.T) {
 	var ringWrite []byte
 	device := &hemiGvisorDeviceState{fd: deviceFD, ringPool: ringPool}
 	enterFn := func(gotFD int32, enter *linux.HemiUserspaceRingEnter) unix.Errno {
-		if gotFD != deviceFD || enter.MMID != mmid {
-			t.Fatalf("ENTER = (fd:%d, mmid:%d), want (%d, %d)", gotFD, enter.MMID, deviceFD, mmid)
+		if gotFD != asFD {
+			t.Fatalf("ENTER fd = %d, want %d", gotFD, asFD)
 		}
 		for i := 0; i < int(enter.Count); i++ {
 			desc := lane.descriptor(i)
@@ -861,7 +850,7 @@ func TestHemiGvisorAddressSpaceIOIterUsesRingBuffer(t *testing.T) {
 	s := subprocess{
 		hemiGvisorDevice: device,
 		hemiGvisorTGID:   1,
-		hemiGvisorMMID:   mmid,
+		hemiGvisorASFD:   asFD,
 	}
 	ars := hostarch.AddrRangeSeqOf(hostarch.AddrRange{Start: base, End: base + hostarch.Addr(length)})
 
@@ -900,6 +889,60 @@ func TestHemiGvisorAddressSpaceIOIterUsesRingBuffer(t *testing.T) {
 	}
 }
 
+func TestHemiGvisorPooledBinding(t *testing.T) {
+	device := &hemiGvisorDeviceState{fd: -1}
+	hemiGvisorDevice.Lock()
+	previous := hemiGvisorDevice.state
+	hemiGvisorDevice.state = device
+	hemiGvisorDevice.Unlock()
+	defer func() {
+		hemiGvisorDevice.Lock()
+		hemiGvisorDevice.state = previous
+		hemiGvisorDevice.Unlock()
+	}()
+	s := subprocess{
+		syscallThread:  &syscallThread{thread: &thread{tgid: 123}},
+		hemiGvisorTGID: 123, hemiGvisorASFD: 7,
+		hemiGvisorDevice: device, hemiGvisorReserved: true,
+	}
+	cache := new(hemiGvisorHotAliasCache)
+	s.hemiGvisorHotAlias.Store(cache)
+	for i := 0; i < 8; i++ {
+		if err := s.hemiGvisorPrepareAddressSpace(); err != nil {
+			t.Fatalf("prepare pooled binding: %v", err)
+		}
+		// The deliberately invalid FD proves reuse does not issue INIT again.
+		if err := s.InitializeAddressSpace(); err != nil {
+			t.Fatalf("initialize pooled binding: %v", err)
+		}
+		if s.hemiGvisorASFD != 7 || s.hemiGvisorHotAlias.Load() != cache {
+			t.Fatal("reuse replaced a binding/cache or allocated another ASFD")
+		}
+	}
+	if err := s.hemiGvisorClearMM(); err == nil {
+		t.Fatal("CLEAR error was ignored")
+	}
+	if s.hemiGvisorASFD != 7 || s.hemiGvisorHotAlias.Load() != cache {
+		t.Fatal("failed CLEAR discarded binding/cache ownership")
+	}
+	s.syscallThread.thread.tgid++
+	if err := s.hemiGvisorPrepareAddressSpace(); err == nil || !s.hemiGvisorPoisoned {
+		t.Fatal("changed host identity was accepted for pool reuse")
+	}
+}
+
+func TestHemiGvisorLifecycleCommandNumbers(t *testing.T) {
+	for name, pair := range map[string][2]uint32{
+		"INIT":  {linux.HEMI_USERSPACE_INIT_MM, 0x40084820},
+		"FORK":  {linux.HEMI_USERSPACE_FORK_INTO_MM, 0x40084821},
+		"CLEAR": {linux.HEMI_USERSPACE_CLEAR_MM, 0x00004822},
+	} {
+		if pair[0] != pair[1] {
+			t.Errorf("%s ioctl = %#x, want %#x", name, pair[0], pair[1])
+		}
+	}
+}
+
 func TestHemiGvisorHotAliasLazyAdmission(t *testing.T) {
 	const addr = hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
 	var s subprocess
@@ -921,7 +964,7 @@ func TestHemiGvisorHotAliasLazyAdmission(t *testing.T) {
 }
 
 func TestHemiGvisorHotAliasAdmissionDoesNotStarveAlternatingLanes(t *testing.T) {
-	s := &subprocess{}
+	s := &subprocess{hemiGvisorASFD: -1}
 	base := hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
 	other := base + hostarch.Addr(hemiGvisorAliasLaneSize)
 	for i := 0; i < hemiGvisorAliasCacheWarmup; i++ {
@@ -942,7 +985,7 @@ func TestHemiGvisorHotAliasAdmissionAggregatesLaneAccesses(t *testing.T) {
 	base := hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
 	other := base + hostarch.PageSize
 	cache := new(hemiGvisorHotAliasCache)
-	s := subprocess{}
+	s := subprocess{hemiGvisorASFD: -1}
 	s.hemiGvisorHotAlias.Store(cache)
 
 	for i := 0; i < hemiGvisorAliasLaneWarmup-1; i++ {
@@ -964,7 +1007,7 @@ func TestHemiGvisorHotAliasAdmissionAggregatesLaneAccesses(t *testing.T) {
 
 func TestHemiGvisorHotAliasReplacesCollisionAfterProbation(t *testing.T) {
 	cache := &hemiGvisorHotAliasCache{
-		cacheID: 1,
+		ready:   1,
 		mapping: make([]byte, int(hemiGvisorAliasMetaSize)),
 	}
 	addr := hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
@@ -981,7 +1024,7 @@ func TestHemiGvisorHotAliasReplacesCollisionAfterProbation(t *testing.T) {
 func TestHemiGvisorHotAliasReadmitsPublishedLaneMiss(t *testing.T) {
 	base := hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
 	cache := &hemiGvisorHotAliasCache{
-		cacheID: 1,
+		ready:   1,
 		mapping: make([]byte, int(hemiGvisorAliasMetaSize)),
 	}
 	desc := cache.descriptor(hemiGvisorHotAliasSlot(base))
@@ -989,7 +1032,7 @@ func TestHemiGvisorHotAliasReadmitsPublishedLaneMiss(t *testing.T) {
 	desc.Access = uint32(hemiGvisorHotAliasClass(0))
 	desc.Present[0] = 1
 	desc.Generation = 1
-	s := subprocess{}
+	s := subprocess{hemiGvisorASFD: -1}
 	s.hemiGvisorHotAlias.Store(cache)
 
 	missing := base + hostarch.PageSize
@@ -1015,7 +1058,7 @@ func TestHemiGvisorHotAliasRejectsCrossLaneRange(t *testing.T) {
 	addr := base + hostarch.Addr(hemiGvisorAliasLaneSize-hostarch.PageSize)
 	slot := hemiGvisorHotAliasSlot(addr)
 	cache := &hemiGvisorHotAliasCache{
-		cacheID: 1,
+		ready:   1,
 		mapping: make([]byte, int(hemiGvisorAliasMetaSize)),
 	}
 	desc := cache.descriptor(slot)
@@ -1034,7 +1077,7 @@ func TestHemiGvisorHotAliasAcceptsCrossPageRange(t *testing.T) {
 	addr := base + hostarch.PageSize - 128
 	slot := hemiGvisorHotAliasSlot(addr)
 	cache := &hemiGvisorHotAliasCache{
-		cacheID: 1,
+		ready: 1,
 		mapping: make([]byte, int(hemiGvisorAliasMetaSize)+
 			(int(slot)+1)*int(hemiGvisorAliasLaneSize)),
 	}
@@ -1043,7 +1086,7 @@ func TestHemiGvisorHotAliasAcceptsCrossPageRange(t *testing.T) {
 	desc.Access = uint32(hemiGvisorHotAliasClass(0))
 	desc.Present[0] = 3
 	desc.Generation = 1
-	s := subprocess{}
+	s := subprocess{hemiGvisorASFD: -1}
 	s.hemiGvisorHotAlias.Store(cache)
 
 	alias, err, ok := s.hemiGvisorGetHotAlias(addr, 256, 0)
@@ -1060,7 +1103,7 @@ func TestHemiGvisorHotAliasWaitsForMappingPublication(t *testing.T) {
 		// Publish an immutable mapping while a reader still sees the cache's
 		// already-published Go object. A zero descriptor remains a miss.
 		cache.mapping = make([]byte, int(hemiGvisorAliasMetaSize))
-		atomic.StoreUint64(&cache.cacheID, 1)
+		atomic.StoreUint32(&cache.ready, 1)
 		close(done)
 	}()
 	for i := 0; i < 1000; i++ {
@@ -1075,7 +1118,7 @@ func TestHemiGvisorHotAliasReaderGuardsGeneration(t *testing.T) {
 	const base = hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
 	slot := hemiGvisorHotAliasSlot(base)
 	cache := &hemiGvisorHotAliasCache{
-		cacheID: 1,
+		ready: 1,
 		mapping: make([]byte, int(hemiGvisorAliasMetaSize)+
 			(int(slot)+1)*int(hemiGvisorAliasLaneSize)),
 	}
@@ -1112,7 +1155,7 @@ func TestHemiGvisorHotAliasBusyGenerationFallsBack(t *testing.T) {
 	const base = hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
 	slot := hemiGvisorHotAliasSlot(base)
 	cache := &hemiGvisorHotAliasCache{
-		cacheID: 1,
+		ready: 1,
 		mapping: make([]byte, int(hemiGvisorAliasMetaSize)+
 			(int(slot)+1)*int(hemiGvisorAliasLaneSize)),
 	}
@@ -1134,7 +1177,7 @@ func TestHemiGvisorHotAliasIterUsesGenerationalAliasesDirectly(t *testing.T) {
 	source := bytes.Repeat([]byte{0x5a}, hostarch.PageSize+512)
 	slot := hemiGvisorHotAliasSlot(base)
 	cache := &hemiGvisorHotAliasCache{
-		cacheID: 1,
+		ready: 1,
 		mapping: make([]byte, int(hemiGvisorAliasMetaSize)+
 			(int(slot)+1)*int(hemiGvisorAliasLaneSize)),
 	}
@@ -1143,7 +1186,7 @@ func TestHemiGvisorHotAliasIterUsesGenerationalAliasesDirectly(t *testing.T) {
 	desc.Present[0] = 3
 	desc.Access = uint32(hemiGvisorHotAliasClass(linux.HEMI_USERSPACE_ACCESS_WRITE))
 	desc.Generation = 1
-	s := subprocess{}
+	s := subprocess{hemiGvisorASFD: -1}
 	s.hemiGvisorHotAlias.Store(cache)
 	ars := hostarch.AddrRangeSeqOf(hostarch.AddrRange{
 		Start: base,
@@ -1203,7 +1246,7 @@ func TestHemiGvisorHotAliasVectorHitAndMiss(t *testing.T) {
 	const base = hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
 	const second = base + hostarch.Addr(hemiGvisorAliasLaneSize)
 	cache := &hemiGvisorHotAliasCache{
-		cacheID: 1,
+		ready:   1,
 		mapping: make([]byte, int(hemiGvisorAliasMetaSize)+2*int(hemiGvisorAliasLaneSize)),
 	}
 	for _, addr := range []hostarch.Addr{base, second} {
@@ -1213,7 +1256,7 @@ func TestHemiGvisorHotAliasVectorHitAndMiss(t *testing.T) {
 		desc.Present[0] = 1
 		desc.Access = uint32(hemiGvisorHotAliasClass(linux.HEMI_USERSPACE_ACCESS_WRITE))
 	}
-	s := subprocess{}
+	s := subprocess{hemiGvisorASFD: -1}
 	s.hemiGvisorHotAlias.Store(cache)
 	ars := hostarch.AddrRangeSeqFromSlice([]hostarch.AddrRange{
 		{Start: base, End: base + 1000},
@@ -1249,7 +1292,7 @@ func TestHemiGvisorHotAliasAtomicUint32(t *testing.T) {
 	const base = hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
 	slot := hemiGvisorHotAliasSlot(base)
 	cache := &hemiGvisorHotAliasCache{
-		cacheID: 1,
+		ready: 1,
 		mapping: make([]byte, int(hemiGvisorAliasMetaSize)+
 			(int(slot)+1)*int(hemiGvisorAliasLaneSize)),
 	}
@@ -1258,7 +1301,7 @@ func TestHemiGvisorHotAliasAtomicUint32(t *testing.T) {
 	desc.Present[0] = 1
 	desc.Access = uint32(hemiGvisorHotAliasClass(linux.HEMI_USERSPACE_ACCESS_WRITE))
 	desc.Generation = 1
-	s := subprocess{}
+	s := subprocess{hemiGvisorASFD: -1}
 	s.hemiGvisorHotAlias.Store(cache)
 
 	word := (*uint32)(cache.pointer(slot, base))
@@ -1284,7 +1327,7 @@ func TestHemiGvisorAddressSpaceIOIterWaitsForRingLane(t *testing.T) {
 	s := subprocess{
 		hemiGvisorDevice: device,
 		hemiGvisorTGID:   1,
-		hemiGvisorMMID:   5,
+		hemiGvisorASFD:   5,
 	}
 	ars := hostarch.AddrRangeSeqOf(hostarch.AddrRange{
 		Start: hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START),
@@ -1331,14 +1374,14 @@ func TestHemiGvisorAddressSpaceIOIterRetriesFileFaultWithoutRereading(t *testing
 	ringPool := newTestHemiGvisorRingPool(lane)
 	const (
 		deviceFD = int32(3)
-		mmid     = uint64(5)
+		asFD     = int32(5)
 		base     = hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
 	)
 	device := &hemiGvisorDeviceState{fd: deviceFD, ringPool: ringPool}
 	s := subprocess{
 		hemiGvisorDevice: device,
 		hemiGvisorTGID:   1,
-		hemiGvisorMMID:   mmid,
+		hemiGvisorASFD:   asFD,
 	}
 	source := bytes.Repeat([]byte{0x5a}, hostarch.PageSize)
 	ars := hostarch.AddrRangeSeqOf(hostarch.AddrRange{Start: base, End: base + hostarch.Addr(len(source))})
@@ -1385,7 +1428,7 @@ func TestHemiGvisorAddressSpaceIOIterRetriesPartialWriteFileFault(t *testing.T) 
 	s := subprocess{
 		hemiGvisorDevice: &hemiGvisorDeviceState{fd: 3, ringPool: newTestHemiGvisorRingPool(lane)},
 		hemiGvisorTGID:   1,
-		hemiGvisorMMID:   5,
+		hemiGvisorASFD:   5,
 	}
 	const base = hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
 	source := make([]byte, 3*hostarch.PageSize)
@@ -1428,14 +1471,14 @@ func TestHemiGvisorAddressSpaceIOIterRetriesInitialReadFileFault(t *testing.T) {
 	ringPool := newTestHemiGvisorRingPool(lane)
 	const (
 		deviceFD = int32(3)
-		mmid     = uint64(5)
+		asFD     = int32(5)
 		base     = hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
 	)
 	device := &hemiGvisorDeviceState{fd: deviceFD, ringPool: ringPool}
 	s := subprocess{
 		hemiGvisorDevice: device,
 		hemiGvisorTGID:   1,
-		hemiGvisorMMID:   mmid,
+		hemiGvisorASFD:   asFD,
 	}
 	source := bytes.Repeat([]byte{0x5a}, hostarch.PageSize)
 	copy(lane.data(0, len(source)), source)
