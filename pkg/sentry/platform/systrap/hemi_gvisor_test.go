@@ -475,7 +475,6 @@ func TestHemiGvisorRingABILayout(t *testing.T) {
 		"access":        {unsafe.Sizeof(linux.HemiUserspaceAccess{}), 40},
 		"atomic":        {unsafe.Sizeof(linux.HemiUserspaceAtomicU32{}), 32},
 		"probe":         {unsafe.Sizeof(linux.HemiUserspaceProbeUser{}), 32},
-		"alias setup":   {unsafe.Sizeof(linux.HemiUserspaceHotAliasSetup{}), 24},
 		"alias resolve": {unsafe.Sizeof(linux.HemiUserspaceHotAliasResolve{}), 32},
 	} {
 		if size.got != size.want {
@@ -577,6 +576,18 @@ func TestHemiGvisorRingABILayout(t *testing.T) {
 	}
 	if got, want := unsafe.Sizeof(linux.HemiUserspaceReleaseSetup{}), uintptr(24); got != want {
 		t.Fatalf("sizeof(HemiUserspaceReleaseSetup) = %d, want %d", got, want)
+	}
+}
+
+func TestHemiGvisorHotAliasMmapABI(t *testing.T) {
+	if linux.HEMI_USERSPACE_HOT_ALIAS_PROTOCOL != 6 ||
+		linux.HEMI_USERSPACE_HOT_ALIAS_MMAP_OFFSET != 6*4096 {
+		t.Fatal("alias mmap protocol/offset does not match Host UAPI")
+	}
+	if unsafe.Sizeof(linux.HemiUserspaceHotAliasDescriptor{}) != 80 ||
+		unsafe.Sizeof(linux.HemiUserspaceHotAliasReader{}) != 8 ||
+		linux.HEMI_USERSPACE_RESOLVE_HOT_ALIAS != 0xc020480e {
+		t.Fatal("alias descriptor/reader/resolve ABI does not match Host UAPI")
 	}
 }
 

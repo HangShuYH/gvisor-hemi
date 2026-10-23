@@ -103,12 +103,12 @@ type hemiGvisorRingEnterError struct {
 // hemiGvisorHotAliasCache is direct-mapped by 2 MiB source range. Reader
 // announcements let the Host safely replace a cold published generation.
 type hemiGvisorHotAliasCache struct {
-	setupOnce sync.Once
-	setupErr  error
-	ready     uint32 // Publishes mapping after successful AS-FD mmap.
-	mapping   []byte
-	seen      [hemiGvisorAliasCandidates]atomic.Uint64
-	observed  [hemiGvisorAliasCandidates]atomic.Uint64
+	setupMu  sync.Mutex
+	setupErr error
+	ready    uint32 // Publishes mapping after successful AS-FD mmap.
+	mapping  []byte
+	seen     [hemiGvisorAliasCandidates]atomic.Uint64
+	observed [hemiGvisorAliasCandidates]atomic.Uint64
 }
 
 type hemiGvisorHotAliasAccess struct {
@@ -480,24 +480,11 @@ func (s *subprocess) hemiGvisorMapHotAlias(cache *hemiGvisorHotAliasCache) error
 	if device == nil || !s.hemiGvisorActive() {
 		return platform.AddressSpaceIOUnavailable{}
 	}
-	req := linux.HemiUserspaceHotAliasSetup{
-		Protocol: linux.HEMI_USERSPACE_HOT_ALIAS_PROTOCOL,
-	}
-	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_SETUP_HOT_ALIAS),
-		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
-	if errno != 0 {
-		return errno
-	}
-	if req.Protocol != linux.HEMI_USERSPACE_HOT_ALIAS_PROTOCOL ||
-		req.MmapSize != linux.HEMI_USERSPACE_HOT_ALIAS_MMAP_SIZE ||
-		req.MmapOffset%uint64(hostarch.PageSize) != 0 ||
-		uint64(uintptr(req.MmapOffset)) != req.MmapOffset {
-		return fmt.Errorf("invalid HEMI hot-alias setup: %+v", req)
-	}
+	// The mmap offset selects the protocol. A mismatched Host rejects mmap,
+	// leaving host-mediated access available without a half-created cache.
 	mapping, err := memutil.MapSlice(
-		0, uintptr(req.MmapSize), unix.PROT_READ|unix.PROT_WRITE,
-		unix.MAP_SHARED, uintptr(s.hemiGvisorASFD), uintptr(req.MmapOffset))
+		0, uintptr(linux.HEMI_USERSPACE_HOT_ALIAS_MMAP_SIZE), unix.PROT_READ|unix.PROT_WRITE,
+		unix.MAP_SHARED, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_HOT_ALIAS_MMAP_OFFSET))
 	if err != nil {
 		return err
 	}
@@ -507,13 +494,27 @@ func (s *subprocess) hemiGvisorMapHotAlias(cache *hemiGvisorHotAliasCache) error
 }
 
 func (s *subprocess) hemiGvisorEnsureHotAlias(cache *hemiGvisorHotAliasCache) error {
-	cache.setupOnce.Do(func() {
-		if err := s.hemiGvisorMapHotAlias(cache); err != nil {
+	if atomic.LoadUint32(&cache.ready) != 0 {
+		return nil
+	}
+	cache.setupMu.Lock()
+	defer cache.setupMu.Unlock()
+	if atomic.LoadUint32(&cache.ready) != 0 {
+		return nil
+	}
+	if cache.setupErr != nil {
+		return cache.setupErr
+	}
+	if err := s.hemiGvisorMapHotAlias(cache); err != nil {
+		// Mapping changes may temporarily exclude mmap. Fall back for this
+		// access and let later lane admission retry, without spinning here.
+		if err != unix.EAGAIN {
 			log.Debugf("HEMI hot alias unavailable for AS FD %d: %v", s.hemiGvisorASFD, err)
 			cache.setupErr = platform.AddressSpaceIOUnavailable{}
 		}
-	})
-	return cache.setupErr
+		return platform.AddressSpaceIOUnavailable{}
+	}
+	return nil
 }
 
 func (s *subprocess) hemiGvisorResolveHotAlias(addr hostarch.Addr, length int, access uint32) (uint32, hemiGvisorHotAliasAccess, error) {

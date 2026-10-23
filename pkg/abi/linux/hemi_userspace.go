@@ -316,7 +316,8 @@ const (
 	HEMI_USERSPACE_HOT_ALIAS_LANE_SIZE     = 2 * 1024 * 1024
 	HEMI_USERSPACE_HOT_ALIAS_PAGES         = 512
 	HEMI_USERSPACE_HOT_ALIAS_BITMAP_WORDS  = HEMI_USERSPACE_HOT_ALIAS_PAGES / 64
-	HEMI_USERSPACE_HOT_ALIAS_PROTOCOL      = 5
+	HEMI_USERSPACE_HOT_ALIAS_PROTOCOL      = 6
+	HEMI_USERSPACE_HOT_ALIAS_MMAP_OFFSET   = HEMI_USERSPACE_HOT_ALIAS_PROTOCOL * 4096
 	HEMI_USERSPACE_HOT_ALIAS_READER_SHARDS = 16
 	HEMI_USERSPACE_HOT_ALIAS_READER_OFFSET = 20 * 4096
 	HEMI_USERSPACE_HOT_ALIAS_META_SIZE     = 52 * 4096
@@ -337,17 +338,6 @@ type HemiUserspaceHotAliasReader struct {
 	State uint64
 }
 
-// HemiUserspaceHotAliasSetup is struct hemi_userspace_hot_alias_setup.
-//
-// +marshal
-type HemiUserspaceHotAliasSetup struct {
-	_          structs.HostLayout
-	MmapOffset uint64
-	MmapSize   uint64
-	Protocol   uint32
-	_          uint32
-}
-
 // HemiUserspaceHotAliasResolve is struct hemi_userspace_hot_alias_resolve.
 //
 // +marshal
@@ -361,7 +351,5 @@ type HemiUserspaceHotAliasResolve struct {
 	Len       uint32
 }
 
-var (
-	HEMI_USERSPACE_SETUP_HOT_ALIAS   = IOWR(HEMI_USERSPACE_IOCTL_TYPE, 0x0d, uint32((*HemiUserspaceHotAliasSetup)(nil).SizeBytes()))
-	HEMI_USERSPACE_RESOLVE_HOT_ALIAS = IOWR(HEMI_USERSPACE_IOCTL_TYPE, 0x0e, uint32((*HemiUserspaceHotAliasResolve)(nil).SizeBytes()))
-)
+// Former SETUP_HOT_ALIAS ioctl number 0x0d is reserved and rejected.
+var HEMI_USERSPACE_RESOLVE_HOT_ALIAS = IOWR(HEMI_USERSPACE_IOCTL_TYPE, 0x0e, uint32((*HemiUserspaceHotAliasResolve)(nil).SizeBytes()))
