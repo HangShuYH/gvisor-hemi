@@ -519,8 +519,7 @@ func (s *subprocess) hemiGvisorEnsureHotAlias(cache *hemiGvisorHotAliasCache) er
 
 func (s *subprocess) hemiGvisorResolveHotAlias(addr hostarch.Addr, length int, access uint32) (uint32, hemiGvisorHotAliasAccess, error) {
 	cache := s.hemiGvisorHotAlias.Load()
-	device := s.hemiGvisorDevice
-	if cache == nil || device == nil || !s.hemiGvisorActive() {
+	if cache == nil || s.hemiGvisorDevice == nil || !s.hemiGvisorActive() {
 		return 0, hemiGvisorHotAliasAccess{}, platform.AddressSpaceIOUnavailable{}
 	}
 	slot := hemiGvisorHotAliasSlot(addr)
@@ -531,7 +530,6 @@ func (s *subprocess) hemiGvisorResolveHotAlias(addr hostarch.Addr, length int, a
 		return 0, hemiGvisorHotAliasAccess{}, err
 	}
 
-	asFD := s.hemiGvisorASFD
 	req := linux.HemiUserspaceHotAliasResolve{
 		Addr:   uint64(addr),
 		Slot:   slot,
@@ -562,10 +560,6 @@ func (s *subprocess) hemiGvisorResolveHotAlias(addr hostarch.Addr, length int, a
 		default:
 			return 0, hemiGvisorHotAliasAccess{}, fmt.Errorf("HEMI hot-alias resolve: %w", unix.Errno(-req.Result))
 		}
-	}
-	if !s.hemiGvisorActive() || s.hemiGvisorDevice != device ||
-		s.hemiGvisorHotAlias.Load() != cache || s.hemiGvisorASFD != asFD {
-		return 0, hemiGvisorHotAliasAccess{}, fmt.Errorf("HEMI address space changed during hot-alias resolve")
 	}
 	if _, alias, ok := cache.load(addr, length, access); ok {
 		return slot, alias, nil
@@ -1150,10 +1144,7 @@ func (s *subprocess) hemiGvisorAcquireRingLane(ars hostarch.AddrRangeSeq) (*hemi
 	return device, lane, s.hemiGvisorASFD, nil
 }
 
-func (s *subprocess) hemiGvisorTransferRingInPlace(device *hemiGvisorDeviceState, lane *hemiGvisorRingLane, asFD int32, addr hostarch.Addr, data []byte, op uint16, enterFn hemiGvisorRingEnterFunc) (int, error) {
-	if !s.hemiGvisorActive() || s.hemiGvisorDevice != device || s.hemiGvisorASFD != asFD {
-		return 0, &platform.AddressSpaceIOStreamError{Err: fmt.Errorf("HEMI gVisor address space changed during ring transfer")}
-	}
+func hemiGvisorTransferRingInPlace(lane *hemiGvisorRingLane, asFD int32, addr hostarch.Addr, data []byte, op uint16, enterFn hemiGvisorRingEnterFunc) (int, error) {
 	n, err := lane.transferInPlace(asFD, addr, data, op, enterFn)
 	if err != nil {
 		return n, &platform.AddressSpaceIOStreamError{Err: err}
@@ -1294,8 +1285,8 @@ func (s *subprocess) copyOutFromIter(ars hostarch.AddrRangeSeq, src safemem.Read
 		if n != 0 {
 			pending := n
 			for pending != 0 {
-				progress, targetErr := s.hemiGvisorTransferRingInPlace(
-					device, lane, asFD, ar.Start+hostarch.Addr(n-pending), buf[:pending],
+				progress, targetErr := hemiGvisorTransferRingInPlace(
+					lane, asFD, ar.Start+hostarch.Addr(n-pending), buf[:pending],
 					linux.HEMI_USERSPACE_RING_OP_WRITE, enterFn)
 				pending -= progress
 				done += int64(progress)
@@ -1393,8 +1384,8 @@ func (s *subprocess) copyInToIter(ars hostarch.AddrRangeSeq, dst safemem.Writer,
 			continue
 		}
 		want := min(int(ar.Length()), len(buf))
-		copied, targetErr := s.hemiGvisorTransferRingInPlace(
-			device, lane, asFD, ar.Start, buf[:want], linux.HEMI_USERSPACE_RING_OP_READ, enterFn)
+		copied, targetErr := hemiGvisorTransferRingInPlace(
+			lane, asFD, ar.Start, buf[:want], linux.HEMI_USERSPACE_RING_OP_READ, enterFn)
 		if copied == 0 {
 			if faultAddr, ok := hemiGvisorFileFaultAddr(targetErr); ok && handleFault != nil {
 				if err := handleFault(faultAddr, hostarch.Read); err != nil {

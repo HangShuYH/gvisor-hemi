@@ -163,9 +163,12 @@ type subprocess struct {
 	syscallThread   *syscallThread
 
 	// The HEMI binding is fixed for the subprocess's native mm lifetime.
-	// CLEAR runs after AddressSpaceIO quiesces, before pool reuse. Fork protects
-	// the parent with PreFork and has not exposed the child. These fields are
-	// lifecycle-owned and need no additional lock.
+	// AddressSpaceIO callers, including asynchronous I/O, retain a MemoryManager
+	// user reference. CLEAR and final close therefore run after these accesses
+	// finish; pool reuse preserves the binding and alias cache. Prepare checks
+	// the binding identity at reuse, not on each I/O. Fork protects the parent
+	// with PreFork and has not exposed the child. These fields are lifecycle-owned
+	// and need no additional lock.
 	hemiGvisorTGID int32
 	hemiGvisorASFD int32
 	// hemiGvisorReserved survives CLEAR and pool reuse: the Host keeps its

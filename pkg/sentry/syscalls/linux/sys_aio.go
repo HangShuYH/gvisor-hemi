@@ -309,11 +309,18 @@ func submitCallback(t *kernel.Task, id uint64, cb *linux.IOCallback, cbAddr host
 	}
 
 	// Prepare the request.
-	aioCtx, ok := t.MemoryManager().LookupAIOContext(t, id)
+	m := t.MemoryManager()
+	aioCtx, ok := m.LookupAIOContext(t, id)
 	if !ok {
 		return linuxerr.EINVAL
 	}
+	// IOSequence borrows m. Keep its AddressSpace alive until the callback
+	// returns, even if the submitting task exits or replaces its MM via exec.
+	if !m.IncUsers() {
+		return linuxerr.EFAULT
+	}
 	if err := aioCtx.Prepare(); err != nil {
+		m.DecUsers(t)
 		return err
 	}
 
@@ -327,13 +334,16 @@ func submitCallback(t *kernel.Task, id uint64, cb *linux.IOCallback, cbAddr host
 
 	// Perform the request asynchronously.
 	fd.IncRef()
-	t.QueueAIO(getAIOCallback(t, fd, eventFD, cbAddr, cb, ioseq, aioCtx))
+	t.QueueAIO(getAIOCallback(m, fd, eventFD, cbAddr, cb, ioseq, aioCtx))
 	return nil
 }
 
-func getAIOCallback(t *kernel.Task, fd, eventFD *vfs.FileDescription, cbAddr hostarch.Addr, cb *linux.IOCallback, ioseq usermem.IOSequence, aioCtx *mm.AIOContext) kernel.AIOCallback {
+// getAIOCallback takes ownership of a user reference on m and references on
+// fd and eventFD (if non-nil), including when the request is cancelled.
+func getAIOCallback(m *mm.MemoryManager, fd, eventFD *vfs.FileDescription, cbAddr hostarch.Addr, cb *linux.IOCallback, ioseq usermem.IOSequence, aioCtx *mm.AIOContext) kernel.AIOCallback {
 	return func(ctx context.Context) {
 		// Release references after completing the callback.
+		defer m.DecUsers(ctx)
 		defer fd.DecRef(ctx)
 		if eventFD != nil {
 			defer eventFD.DecRef(ctx)
