@@ -186,6 +186,9 @@ const (
 )
 
 // HemiUserspaceMapFile is struct hemi_userspace_map_file.
+// A zero ioctl return or EALREADY transfers both tokens to Host, including
+// fallback and mapping errors. EALREADY leaves the mapping result unavailable;
+// callers must neither roll back the tokens nor resubmit the request.
 //
 // +marshal
 type HemiUserspaceMapFile struct {
@@ -225,6 +228,8 @@ type HemiUserspaceFilePage struct {
 }
 
 // HemiUserspaceFileFault is struct hemi_userspace_file_fault.
+// COMPLETE transfers supplied page tokens on success or EALREADY (output copy
+// or post-transfer Guest failure). Other ioctl errors leave them with the caller.
 //
 // +marshal
 type HemiUserspaceFileFault struct {

@@ -2026,6 +2026,7 @@ func (s *subprocess) ResolveFileFault(ctx context.Context, addr hostarch.Addr, a
 			}
 			return true, &memmap.BusError{Err: linuxerr.EIO}
 		case unix.EALREADY:
+			// Retry the access if it faults again, never resubmit this reply.
 			return true, nil
 		case unix.EAGAIN:
 			return false, nil
@@ -2089,7 +2090,12 @@ func (s *subprocess) MapPrivateFile(ctx context.Context, addr hostarch.Addr, len
 		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_MAP_FILE),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	if errno != 0 {
-		device.rollbackFileTokens(ctx, fileToken, inodeToken)
+		if errno == unix.EALREADY {
+			// Host owns the tokens, but the mapping result was lost.
+			device.notifyReleaseDrain()
+		} else {
+			device.rollbackFileTokens(ctx, fileToken, inodeToken)
+		}
 		return 0, true, fmt.Errorf("HEMI gVisor map file ioctl: %w", errno)
 	}
 
