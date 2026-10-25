@@ -513,20 +513,9 @@ func (s *subprocess) mapPrivateRegions() {
 //
 // This will panic on failure (which should never happen).
 func (s *subprocess) unmap() {
-	s.unmapNativeRange(hostarch.AddrRange{Start: 0, End: hostarch.Addr(stubStart)})
+	s.Unmap(0, uint64(stubStart))
 	if maximumUserAddress != stubEnd {
-		s.unmapNativeRange(hostarch.AddrRange{Start: hostarch.Addr(stubEnd), End: hostarch.Addr(maximumUserAddress)})
-	}
-}
-
-// unmapNativeRange preserves the Host's sealed HEMI reservation after CLEAR.
-// HEMI mappings are cleared separately without removing the binding.
-func (s *subprocess) unmapNativeRange(ar hostarch.AddrRange) {
-	ranges := hemiGvisorNativeCleanupRanges(ar, s.hemiGvisorReserved)
-	for _, r := range ranges {
-		if r.Length() != 0 {
-			s.Unmap(r.Start, uint64(r.Length()))
-		}
+		s.Unmap(hostarch.Addr(stubEnd), uint64(maximumUserAddress-stubEnd))
 	}
 }
 
@@ -1075,13 +1064,22 @@ func (s *subprocess) MapFile(addr hostarch.Addr, f memmap.File, fr memmap.FileRa
 
 // Unmap implements platform.AddressSpace.Unmap.
 func (s *subprocess) Unmap(addr hostarch.Addr, length uint64) {
-	_, err := s.syscall(
-		unix.SYS_MUNMAP,
-		arch.SyscallArgument{Value: uintptr(addr)},
-		arch.SyscallArgument{Value: uintptr(length)})
-	if err != nil && err != errDeadSubprocess {
-		// We never expect this to happen.
-		panic(fmt.Sprintf("munmap(%x, %x)) failed: %v", addr, length, err))
+	// MM invalidation may expand across holes in Sentry's mapping records,
+	// including the Host's sealed HEMI reservation. This platform operation
+	// removes only native mappings; HEMI munmap and CLEAR update core mappings
+	// separately. Preserve the reservation even if INIT did not return an AS FD.
+	for _, r := range hemiGvisorNativeUnmapRanges(addr.MustToRange(length), s.hemiGvisorReserved) {
+		if r.Length() == 0 {
+			continue
+		}
+		_, err := s.syscall(
+			unix.SYS_MUNMAP,
+			arch.SyscallArgument{Value: uintptr(r.Start)},
+			arch.SyscallArgument{Value: uintptr(r.Length())})
+		if err != nil && err != errDeadSubprocess {
+			// We never expect this to happen.
+			panic(fmt.Sprintf("munmap(%x, %x) failed: %v", r.Start, r.Length(), err))
+		}
 	}
 }
 

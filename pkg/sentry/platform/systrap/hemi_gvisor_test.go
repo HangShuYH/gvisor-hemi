@@ -356,7 +356,7 @@ func TestHemiGvisorContainsUserMem(t *testing.T) {
 	}
 }
 
-func TestHemiGvisorNativeCleanupRanges(t *testing.T) {
+func TestHemiGvisorNativeUnmapRanges(t *testing.T) {
 	const (
 		start = hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
 		end   = hostarch.Addr(linux.HEMI_USERSPACE_VMAR_END)
@@ -372,16 +372,30 @@ func TestHemiGvisorNativeCleanupRanges(t *testing.T) {
 		{"cross start", hostarch.AddrRange{Start: start - 4096, End: start + 4096}, [2]hostarch.AddrRange{{Start: start - 4096, End: start}}},
 		{"cross end", hostarch.AddrRange{Start: end - 4096, End: end + 4096}, [2]hostarch.AddrRange{{}, {Start: end, End: end + 4096}}},
 		{"cross both", hostarch.AddrRange{Start: 0, End: end + 4096}, [2]hostarch.AddrRange{{Start: 0, End: start}, {Start: end, End: end + 4096}}},
+		{"expanded invalidation", hostarch.AddrRange{Start: 0x4b8000, End: 0x7eaf2b200000}, [2]hostarch.AddrRange{{Start: 0x4b8000, End: start}, {Start: end, End: 0x7eaf2b200000}}},
+		{"empty", hostarch.AddrRange{}, [2]hostarch.AddrRange{}},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := hemiGvisorNativeCleanupRanges(test.ar, true); got != test.want {
-				t.Fatalf("reserved cleanup(%v) = %v, want %v", test.ar, got, test.want)
+			if got := hemiGvisorNativeUnmapRanges(test.ar, true); got != test.want {
+				t.Fatalf("reserved unmap(%v) = %v, want %v", test.ar, got, test.want)
 			}
-			if got := hemiGvisorNativeCleanupRanges(test.ar, false); got != [2]hostarch.AddrRange{test.ar} {
-				t.Fatalf("unreserved cleanup changed range: %v", got)
+			if got := hemiGvisorNativeUnmapRanges(test.ar, false); got != [2]hostarch.AddrRange{test.ar} {
+				t.Fatalf("unreserved unmap changed range: %v", got)
 			}
 		})
+	}
+}
+
+func TestHemiGvisorUnmapPreservesReservation(t *testing.T) {
+	// A reservation may survive a failed INIT without an AS FD. No syscall
+	// thread is needed: Unmap must not submit any part of this sealed interval
+	// to the Host, independently of whether HEMI is currently active.
+	for _, asfd := range []int32{-1, 42} {
+		s := subprocess{hemiGvisorReserved: true, hemiGvisorTGID: 1, hemiGvisorASFD: asfd}
+		s.Unmap(hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START),
+			linux.HEMI_USERSPACE_VMAR_END-linux.HEMI_USERSPACE_VMAR_START)
+		s.Unmap(hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START+hostarch.PageSize), hostarch.PageSize)
 	}
 }
 

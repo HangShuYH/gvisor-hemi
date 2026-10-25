@@ -986,9 +986,9 @@ func (s *subprocess) hemiGvisorKeepSyscallUnpatched(sysno uintptr) bool {
 	}
 }
 
-// hemiGvisorNativeCleanupRanges removes the reserved interval from native
-// subprocess cleanup. Without a reservation, retain the ordinary systrap path.
-func hemiGvisorNativeCleanupRanges(ar hostarch.AddrRange, reserved bool) [2]hostarch.AddrRange {
+// hemiGvisorNativeUnmapRanges removes the reserved interval from native
+// unmapping. Without a reservation, retain the ordinary systrap path.
+func hemiGvisorNativeUnmapRanges(ar hostarch.AddrRange, reserved bool) [2]hostarch.AddrRange {
 	start := hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
 	end := hostarch.Addr(linux.HEMI_USERSPACE_VMAR_END)
 	if !reserved || ar.End <= start || ar.Start >= end {
