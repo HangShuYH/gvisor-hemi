@@ -17,7 +17,6 @@ package systrap
 import (
 	"bytes"
 	"errors"
-	"fmt"
 	"math"
 	"runtime"
 	"sync/atomic"
@@ -912,47 +911,6 @@ func TestHemiGvisorAddressSpaceIOIterUsesRingBuffer(t *testing.T) {
 	}
 	if writerCalls != 2 || !bytes.Equal(got.Bytes(), source) {
 		t.Fatalf("direct ring read used %d Writer calls and copied %d bytes, want 2 and %d", writerCalls, got.Len(), length)
-	}
-}
-
-func TestHemiGvisorForkRetry(t *testing.T) {
-	for _, terminal := range []unix.Errno{0, unix.ENOMEM, unix.EINVAL, unix.EBUSY, unix.ESHUTDOWN, unix.EINTR} {
-		for _, conflicts := range []int{0, 3} {
-			t.Run(fmt.Sprintf("errno=%d/conflicts=%d", terminal, conflicts), func(t *testing.T) {
-				calls := 0
-				err := hemiGvisorRetryFork(func() unix.Errno {
-					calls++
-					if calls <= conflicts {
-						return unix.EAGAIN
-					}
-					return terminal
-				})
-				if calls != conflicts+1 {
-					t.Fatalf("fork calls = %d, want %d", calls, conflicts+1)
-				}
-				// Exact typed errno, not just errors.Is: ExtractErrno must
-				// recognize it without unwrapping a fmt.Errorf.
-				if want := linuxerr.ErrorFromUnix(terminal); err != want {
-					t.Fatalf("fork error = %T(%v), want %T(%v)", err, err, want, want)
-				}
-			})
-		}
-	}
-}
-
-func TestHemiGvisorForkRetryTimeout(t *testing.T) {
-	calls := 0
-	start := time.Now()
-	err := hemiGvisorRetryFork(func() unix.Errno {
-		calls++
-		return unix.EAGAIN
-	})
-	if err != linuxerr.EAGAIN || calls < 2 || time.Since(start) < time.Second {
-		t.Fatalf("lost END: err=%v calls=%d elapsed=%v", err, calls, time.Since(start))
-	}
-	// A one-millisecond sleep bounds attempts even on an otherwise idle CPU.
-	if calls > 1001 {
-		t.Fatalf("retry spun instead of yielding: %d calls", calls)
 	}
 }
 

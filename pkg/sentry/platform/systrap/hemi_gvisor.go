@@ -960,30 +960,11 @@ func (s *subprocess) ForkAddressSpaceFrom(source platform.AddressSpace) error {
 	req := linux.HemiUserspaceForkIntoMM{
 		ParentFD: parent.hemiGvisorASFD,
 	}
-	return hemiGvisorRetryFork(func() unix.Errno {
-		return hostsyscall.RawSyscallErrno6(
-			unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_FORK_INTO_MM),
-			uintptr(unsafe.Pointer(&req)), 0, 0, 0)
-	})
-}
-
-func hemiGvisorRetryFork(fork func() unix.Errno) error {
-	deadline := time.Now().Add(time.Second)
-	for {
-		errno := fork()
-		if errno == 0 {
-			return nil
-		}
-		if errno != unix.EAGAIN || !time.Now().Before(deadline) {
-			// This reaches syscall errno extraction, which does not unwrap
-			// fmt.Errorf. Preserve the errno rather than panicking in Sentry.
-			return linuxerr.ErrorFromUnix(errno)
-		}
-		// The Host has rolled back the child and flushed any parent COW
-		// changes. Keep the same idle AS FD and yield outside Host locks
-		// so the invalidation goroutine can finish END. Bound a lost END.
-		time.Sleep(time.Millisecond)
-	}
+	errno := hostsyscall.RawSyscallErrno6(
+		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_FORK_INTO_MM),
+		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
+	// Preserve the typed errno for syscall extraction, including real failures.
+	return linuxerr.ErrorFromUnix(errno)
 }
 
 // hemiGvisorKeepSyscallUnpatched reports whether sysno must continue entering
