@@ -315,6 +315,106 @@ func TestRangeAwareASIOFallbackPreservesProgress(t *testing.T) {
 	}
 }
 
+type directTestAddressSpace struct {
+	*rangeAwareTestAddressSpace
+	data        []byte
+	unavailable bool
+	directCalls int
+}
+
+func (as *directTestAddressSpace) TryCopyOutFrom(ars hostarch.AddrRangeSeq, src safemem.Reader) (int64, error, bool) {
+	as.directCalls++
+	if as.unavailable {
+		return 0, nil, false
+	}
+	n, err := src.ReadToBlocks(safemem.BlockSeqOf(safemem.BlockFromSafeSlice(as.data)))
+	return int64(n), err, true
+}
+
+func (as *directTestAddressSpace) TryCopyInTo(ars hostarch.AddrRangeSeq, dst safemem.Writer) (int64, error, bool) {
+	as.directCalls++
+	if as.unavailable {
+		return 0, nil, false
+	}
+	n, err := dst.WriteFromBlocks(safemem.BlockSeqOf(safemem.BlockFromSafeSlice(as.data)))
+	return int64(n), err, true
+}
+
+func TestDirectASIOPreservesSingleCallback(t *testing.T) {
+	ars := hostarch.AddrRangeSeqOf(hostarch.AddrRange{Start: 0x5000, End: 0x6000})
+	for _, write := range []bool{false, true} {
+		for _, progress := range []uint64{0, 17, 4096} {
+			mm, base := newRangeAwareTestMemoryManager()
+			as := &directTestAddressSpace{rangeAwareTestAddressSpace: base, data: make([]byte, 4096)}
+			mm.as = as
+			calls := 0
+			wantErr := error(linuxerr.EWOULDBLOCK)
+			if progress == 4096 {
+				wantErr = nil
+			}
+			callback := func(blocks safemem.BlockSeq) (uint64, error) {
+				calls++
+				if &blocks.Head().ToSlice()[0] != &as.data[0] {
+					t.Fatal("callback received a bounce buffer instead of application memory")
+				}
+				return progress, wantErr
+			}
+			var n int64
+			var err error
+			if write {
+				n, err = mm.CopyOutFrom(context.Background(), ars, safemem.ReaderFunc(callback), usermem.IOOpts{})
+			} else {
+				n, err = mm.CopyInTo(context.Background(), ars, safemem.WriterFunc(callback), usermem.IOOpts{})
+			}
+			if n != int64(progress) || err != wantErr || calls != 1 || base.copyInCalls != 0 || base.copyOutCalls != 0 {
+				t.Fatalf("write=%t progress=%d: got (%d, %v), calls=%d, buffered=%d/%d", write, progress, n, err, calls, base.copyInCalls, base.copyOutCalls)
+			}
+		}
+	}
+}
+
+func TestDirectASIOMissUsesBufferedFallback(t *testing.T) {
+	ars := hostarch.AddrRangeSeqOf(hostarch.AddrRange{Start: 0x5000, End: 0x6000})
+	mm, base := newRangeAwareTestMemoryManager()
+	mm.as = &directTestAddressSpace{rangeAwareTestAddressSpace: base, unavailable: true}
+	calls := 0
+	callback := func(blocks safemem.BlockSeq) (uint64, error) {
+		calls++
+		return blocks.NumBytes(), nil
+	}
+	if n, err := mm.CopyOutFrom(context.Background(), ars, safemem.ReaderFunc(callback), usermem.IOOpts{}); n != 4096 || err != nil {
+		t.Fatalf("CopyOutFrom fallback: %d, %v", n, err)
+	}
+	if n, err := mm.CopyInTo(context.Background(), ars, safemem.WriterFunc(callback), usermem.IOOpts{}); n != 4096 || err != nil {
+		t.Fatalf("CopyInTo fallback: %d, %v", n, err)
+	}
+	if calls != 2 || base.copyOutCalls != 1 || base.copyInCalls != 1 {
+		t.Fatalf("calls=%d, buffered=%d/%d", calls, base.copyInCalls, base.copyOutCalls)
+	}
+}
+
+func TestDirectASIORequiresOrdinaryPermissionsAndEntireRange(t *testing.T) {
+	for _, ignore := range []bool{false, true} {
+		mm, base := newRangeAwareTestMemoryManager()
+		as := &directTestAddressSpace{rangeAwareTestAddressSpace: base, unavailable: true}
+		mm.as = as
+		ar := hostarch.AddrRange{Start: 0x5000, End: 0x6000}
+		if !ignore {
+			ar.Start = 0x4000 // A prefix uses Sentry mappings, not AddressSpaceIO.
+		}
+		ars := hostarch.AddrRangeSeqOf(ar)
+		opts := usermem.IOOpts{IgnorePermissions: ignore}
+		callback := func(blocks safemem.BlockSeq) (uint64, error) {
+			return blocks.NumBytes(), nil
+		}
+		mm.CopyOutFrom(context.Background(), ars, safemem.ReaderFunc(callback), opts)
+		mm.CopyInTo(context.Background(), ars, safemem.WriterFunc(callback), opts)
+		if as.directCalls != 0 {
+			t.Fatalf("ignorePermissions=%t: direct callbacks attempted %d times", ignore, as.directCalls)
+		}
+	}
+}
+
 func TestRangeAwareASIOAtomicRouting(t *testing.T) {
 	ctx := context.Background()
 

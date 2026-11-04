@@ -546,6 +546,20 @@ type AddressSpaceIOBatchSizer interface {
 // from its Reader.
 type AddressSpaceIOFaultHandler func(addr hostarch.Addr, at hostarch.AccessType) error
 
+// AddressSpaceIODirect optionally exposes application memory directly to an I/O
+// callback, without a bounce buffer. MemoryManager calls these methods only for
+// ranges wholly owned by AddressSpaceIO and with normal permission checks.
+//
+// Implementations validate permissions (including COW) and keep every exposed
+// mapping alive until the callback returns. Blocks are borrowed for that call
+// only. A callback is invoked at most once. handled=false requires zero progress
+// and no callback invocation, so the caller may safely use buffered I/O instead.
+// Once the callback is called, its result, even a zero-byte error, is final.
+type AddressSpaceIODirect interface {
+	TryCopyOutFrom(ars hostarch.AddrRangeSeq, src safemem.Reader) (n int64, err error, handled bool)
+	TryCopyInTo(ars hostarch.AddrRangeSeq, dst safemem.Writer) (n int64, err error, handled bool)
+}
+
 // AddressSpaceIOIter is implemented by AddressSpaces that can stream data
 // directly between a safemem Reader or Writer and a platform-owned reusable
 // buffer. It avoids an intermediate MemoryManager buffer when the platform

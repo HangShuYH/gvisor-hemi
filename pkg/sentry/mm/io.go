@@ -529,6 +529,13 @@ func (mm *MemoryManager) CopyOutFrom(ctx context.Context, ars hostarch.AddrRange
 
 	// Do AddressSpace IO if applicable.
 	if mm.asioEnabledForSize(opts, uint64(ars.NumBytes()), rwMapMinBytes) && mm.asioApplicableToAny(ars) {
+		if direct, ok := mm.as.(platform.AddressSpaceIODirect); ok && !opts.IgnorePermissions {
+			if all, _ := mm.asioApplicabilityForSeq(ars); all {
+				if n, err, handled := direct.TryCopyOutFrom(ars, src); handled {
+					return n, err
+				}
+			}
+		}
 		// We have to introduce a buffered copy, instead of just passing a
 		// safemem.BlockSeq representing addresses in the AddressSpace to src.
 		// This is because usermem.IO.CopyOutFrom() guarantees that it calls
@@ -576,6 +583,13 @@ func (mm *MemoryManager) CopyInTo(ctx context.Context, ars hostarch.AddrRangeSeq
 
 	// Do AddressSpace IO if applicable.
 	if mm.asioReadEnabledForSize(opts, uint64(ars.NumBytes()), rwMapMinBytes) && mm.asioApplicableToAny(ars) {
+		if direct, ok := mm.as.(platform.AddressSpaceIODirect); ok && !opts.IgnorePermissions {
+			if all, _ := mm.asioApplicabilityForSeq(ars); all {
+				if n, err, handled := direct.TryCopyInTo(ars, dst); handled {
+					return n, err
+				}
+			}
+		}
 		buf := make([]byte, int(ars.NumBytes()))
 		var done int
 		var bufErr error

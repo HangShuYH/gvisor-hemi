@@ -1330,6 +1330,75 @@ func TestHemiGvisorHotAliasVectorHitAndMiss(t *testing.T) {
 	}
 }
 
+func TestHemiGvisorDirectIOBorrowsAliasOnce(t *testing.T) {
+	const base = hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
+	const size = 65536
+	slot := hemiGvisorHotAliasSlot(base)
+	cache := &hemiGvisorHotAliasCache{
+		ready: 1,
+		mapping: make([]byte, int(hemiGvisorAliasMetaSize)+
+			(int(slot)+1)*int(hemiGvisorAliasLaneSize)),
+	}
+	desc := cache.descriptor(slot)
+	desc.PageBase = uint64(base)
+	desc.Generation = 1
+	desc.Present[0] = 0xffff
+	desc.Access = uint32(hemiGvisorHotAliasClass(linux.HEMI_USERSPACE_ACCESS_WRITE))
+	s := subprocess{hemiGvisorASFD: -1}
+	s.hemiGvisorHotAlias.Store(cache)
+	ars := hostarch.AddrRangeSeqOf(hostarch.AddrRange{Start: base, End: base + size})
+	calls := 0
+	callback := func(blocks safemem.BlockSeq) (uint64, error) {
+		calls++
+		if unsafe.Pointer(&blocks.Head().ToSlice()[0]) != cache.pointer(slot, base) {
+			t.Fatal("direct I/O did not borrow the alias")
+		}
+		held := false
+		for shard := uint32(0); shard < linux.HEMI_USERSPACE_HOT_ALIAS_READER_SHARDS; shard++ {
+			held = held || cache.reader(slot, shard).State != 0
+		}
+		if !held {
+			t.Fatal("alias reader was released before the callback")
+		}
+		return 0, linuxerr.EWOULDBLOCK
+	}
+	if n, err, handled := s.TryCopyOutFrom(ars, safemem.ReaderFunc(callback)); n != 0 || err != linuxerr.EWOULDBLOCK || !handled {
+		t.Fatalf("direct write: %d, %v, %t", n, err, handled)
+	}
+	if n, err, handled := s.TryCopyInTo(ars, safemem.WriterFunc(callback)); n != 0 || err != linuxerr.EWOULDBLOCK || !handled {
+		t.Fatalf("direct read: %d, %v, %t", n, err, handled)
+	}
+	noop := safemem.WriterFunc(func(blocks safemem.BlockSeq) (uint64, error) {
+		return blocks.NumBytes(), nil
+	})
+	if allocs := testing.AllocsPerRun(100, func() {
+		n, err, handled := s.TryCopyInTo(ars, noop)
+		if n != size || err != nil || !handled {
+			t.Fatal("direct alias hit failed")
+		}
+	}); allocs != 0 {
+		t.Fatalf("single-range direct hit allocated %g objects, want zero", allocs)
+	}
+	// A revoked generation and a read-only lease must not reach a write
+	// callback. Writable admission is delegated to the host, which owns COW.
+	desc.Access = uint32(hemiGvisorHotAliasClass(linux.HEMI_USERSPACE_ACCESS_READ))
+	if n, err, handled := s.TryCopyOutFrom(ars, safemem.ReaderFunc(callback)); n != 0 || err != nil || handled {
+		t.Fatalf("read-only alias accepted write: %d, %v, %t", n, err, handled)
+	}
+	desc.Generation = 0
+	if n, err, handled := s.TryCopyInTo(ars, safemem.WriterFunc(callback)); n != 0 || err != nil || handled {
+		t.Fatalf("revoked alias accepted read: %d, %v, %t", n, err, handled)
+	}
+	if calls != 2 {
+		t.Fatalf("callbacks=%d, want 2", calls)
+	}
+	for shard := uint32(0); shard < linux.HEMI_USERSPACE_HOT_ALIAS_READER_SHARDS; shard++ {
+		if cache.reader(slot, shard).State != 0 {
+			t.Fatal("direct I/O leaked alias reader")
+		}
+	}
+}
+
 func TestHemiGvisorHotAliasAtomicUint32(t *testing.T) {
 	const base = hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
 	slot := hemiGvisorHotAliasSlot(base)

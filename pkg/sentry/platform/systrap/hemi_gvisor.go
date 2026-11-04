@@ -87,6 +87,7 @@ var (
 	_ platform.AddressSpaceForker                    = (*subprocess)(nil)
 	_ platform.AddressSpaceFilePager                 = (*subprocess)(nil)
 	_ platform.AddressSpaceIOIter                    = (*subprocess)(nil)
+	_ platform.AddressSpaceIODirect                  = (*subprocess)(nil)
 	_ platform.AddressSpaceIOWriteIgnoresPermissions = (*subprocess)(nil)
 	_ platform.AddressSpacePrivateFileMapper         = (*subprocess)(nil)
 )
@@ -1165,7 +1166,20 @@ func (s *subprocess) CopyOutFromIter(ars hostarch.AddrRangeSeq, src safemem.Read
 	return s.copyOutFromIter(ars, src, handleFault, hemiGvisorRawRingEnter)
 }
 
-// Vectored hits use one stream operation, as native internal mappings do.
+// TryCopyOutFrom implements platform.AddressSpaceIODirect. Alias readers span
+// the callback, which sees application memory directly instead of a Go buffer.
+func (s *subprocess) TryCopyOutFrom(ars hostarch.AddrRangeSeq, src safemem.Reader) (int64, error, bool) {
+	return s.hemiGvisorTryHotAliasIOVec(ars, linux.HEMI_USERSPACE_ACCESS_WRITE,
+		hemiGvisorHotAliasMaxBytes, src.ReadToBlocks)
+}
+
+// TryCopyInTo implements platform.AddressSpaceIODirect.
+func (s *subprocess) TryCopyInTo(ars hostarch.AddrRangeSeq, dst safemem.Writer) (int64, error, bool) {
+	return s.hemiGvisorTryHotAliasIOVec(ars, linux.HEMI_USERSPACE_ACCESS_READ,
+		hemiGvisorHotAliasMaxBytes, dst.WriteFromBlocks)
+}
+
+// Vectored hits use one I/O operation, as native internal mappings do.
 // Admission is attempted only AFTER releasing the acquired prefix: resolving a
 // missing lane while holding another reader could block on that reader's COW
 // revocation. A miss consumes no stream data and retains the ring path.
@@ -1174,6 +1188,22 @@ func (s *subprocess) hemiGvisorTryHotAliasIOVec(ars hostarch.AddrRangeSeq, acces
 	if ars.NumRanges() > maxRanges || ars.NumBytes() <= 0 ||
 		ars.NumBytes() > int64(hemiGvisorHotAliasHitBytes) {
 		return 0, nil, false
+	}
+	// Most socket I/O has one range. Avoid allocating a vector of blocks on
+	// this path; a BlockSeqOf is a value and borrows the alias without a slice.
+	if ars.NumRanges() == 1 {
+		ar := ars.Head()
+		alias, err, ok := s.hemiGvisorGetHotAliasForCopy(ar.Start, int(ar.Length()), access, maxBytes)
+		if !ok || err != nil {
+			return 0, nil, false
+		}
+		defer alias.release()
+		n, err := io(safemem.BlockSeqOf(safemem.BlockFromSafeSlice(
+			unsafe.Slice((*byte)(alias.ptr), int(ar.Length())))))
+		if n > uint64(ar.Length()) {
+			return 0, fmt.Errorf("direct I/O transferred %d bytes for a %d-byte alias", n, ar.Length()), true
+		}
+		return int64(n), err, true
 	}
 	cache := s.hemiGvisorHotAlias.Load()
 	var aliases [maxRanges]hemiGvisorHotAliasAccess
@@ -1206,13 +1236,12 @@ func (s *subprocess) hemiGvisorTryHotAliasIOVec(ars hostarch.AddrRangeSeq, acces
 		blocks[count] = safemem.BlockFromSafeSlice(unsafe.Slice((*byte)(alias.ptr), int(ar.Length())))
 		count++
 	}
+	// No fault handling or admission may occur while readers are held. The
+	// callback borrows all blocks at once, and must not retain them after return.
+	defer release()
 	n, err := io(safemem.BlockSeqFromSlice(blocks[:count]))
-	release()
 	if n > uint64(ars.NumBytes()) {
 		return 0, fmt.Errorf("stream transferred %d bytes for a %d-byte hot alias vector", n, ars.NumBytes()), true
-	}
-	if n == 0 && err != nil {
-		return 0, nil, false
 	}
 	return int64(n), err, true
 }
