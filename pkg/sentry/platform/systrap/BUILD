@@ -38,7 +38,7 @@ go_library(
         "filters.go",
         "filters_amd64.go",
         "filters_arm64.go",
-        "hemi_gvisor.go",
+        "offramp_gvisor.go",
         "lib_amd64.s",
         "lib_arm64.s",
         "metrics.go",
@@ -116,6 +116,6 @@ go_library(
 go_test(
     name = "systrap_test",
     size = "small",
-    srcs = ["hemi_gvisor_test.go"],
+    srcs = ["offramp_gvisor_test.go"],
     library = ":systrap",
 )

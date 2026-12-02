@@ -1438,7 +1438,7 @@ func (mm *MemoryManager) GetSharedFutexKey(ctx context.Context, addr hostarch.Ad
 		return futex.Key{}, linuxerr.EFAULT
 	}
 	if mm.reservedAR.IsSupersetOf(ar) {
-		// HEMI mappings are intentionally absent from the Sentry VMA set.
+		// OFFRAMP mappings are intentionally absent from the Sentry VMA set.
 		// Resolve shared identity through the platform, not the virtual address.
 		mm.activeMu.RLock()
 		defer mm.activeMu.RUnlock()
@@ -1449,7 +1449,7 @@ func (mm *MemoryManager) GetSharedFutexKey(ctx context.Context, addr hostarch.Ad
 			}
 			if id != 0 {
 				return futex.Key{
-					Kind:     futex.KindSharedHemi,
+					Kind:     futex.KindSharedOfframp,
 					SharedID: id,
 					Offset:   uint64(addr) % hostarch.PageSize,
 				}, nil

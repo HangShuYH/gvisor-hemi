@@ -116,77 +116,77 @@ var allowedSyscalls = seccomp.MakeSyscallRules(map[uintptr]seccomp.SyscallRule{
 	unix.SYS_IOCTL: seccomp.Or{
 		seccomp.PerArg{
 			seccomp.NonNegativeFD{},
-			seccomp.EqualTo(linux.HEMI_USERSPACE_ENABLE_SHARED),
+			seccomp.EqualTo(linux.OFFRAMP_USERSPACE_ENABLE_SHARED),
 			seccomp.EqualTo(0),
 		},
 		seccomp.PerArg{
 			seccomp.NonNegativeFD{},
-			seccomp.EqualTo(linux.HEMI_USERSPACE_FUTEX_KEY),
+			seccomp.EqualTo(linux.OFFRAMP_USERSPACE_FUTEX_KEY),
 			seccomp.AnyValue{},
 		},
 		seccomp.PerArg{
 			seccomp.NonNegativeFD{},
-			seccomp.EqualTo(linux.HEMI_USERSPACE_INIT_MM),
+			seccomp.EqualTo(linux.OFFRAMP_USERSPACE_INIT_MM),
 			seccomp.AnyValue{},
 		},
 		seccomp.PerArg{
 			seccomp.NonNegativeFD{},
-			seccomp.EqualTo(linux.HEMI_USERSPACE_FORK_INTO_MM),
+			seccomp.EqualTo(linux.OFFRAMP_USERSPACE_FORK_INTO_MM),
 			seccomp.AnyValue{},
 		},
 		seccomp.PerArg{
 			seccomp.NonNegativeFD{},
-			seccomp.EqualTo(linux.HEMI_USERSPACE_CLEAR_MM),
+			seccomp.EqualTo(linux.OFFRAMP_USERSPACE_CLEAR_MM),
 			seccomp.EqualTo(0),
 		},
 		seccomp.PerArg{
 			seccomp.NonNegativeFD{},
-			seccomp.EqualTo(linux.HEMI_USERSPACE_ACCESS),
+			seccomp.EqualTo(linux.OFFRAMP_USERSPACE_ACCESS),
 			seccomp.AnyValue{},
 		},
 		seccomp.PerArg{
 			seccomp.NonNegativeFD{},
-			seccomp.EqualTo(linux.HEMI_USERSPACE_ATOMIC_U32),
+			seccomp.EqualTo(linux.OFFRAMP_USERSPACE_ATOMIC_U32),
 			seccomp.AnyValue{},
 		},
 		seccomp.PerArg{
 			seccomp.NonNegativeFD{},
-			seccomp.EqualTo(linux.HEMI_USERSPACE_PROBE_USER),
+			seccomp.EqualTo(linux.OFFRAMP_USERSPACE_PROBE_USER),
 			seccomp.AnyValue{},
 		},
 		seccomp.PerArg{
 			seccomp.NonNegativeFD{},
-			seccomp.EqualTo(linux.HEMI_USERSPACE_SETUP_RING),
+			seccomp.EqualTo(linux.OFFRAMP_USERSPACE_SETUP_RING),
 			seccomp.AnyValue{},
 		},
 		seccomp.PerArg{
 			seccomp.NonNegativeFD{},
-			seccomp.EqualTo(linux.HEMI_USERSPACE_ENTER_RING),
+			seccomp.EqualTo(linux.OFFRAMP_USERSPACE_ENTER_RING),
 			seccomp.AnyValue{},
 		},
 		seccomp.PerArg{
 			seccomp.NonNegativeFD{},
-			seccomp.EqualTo(linux.HEMI_USERSPACE_MAP_FILE),
+			seccomp.EqualTo(linux.OFFRAMP_USERSPACE_MAP_FILE),
 			seccomp.AnyValue{},
 		},
 		seccomp.PerArg{
 			seccomp.NonNegativeFD{},
-			seccomp.EqualTo(linux.HEMI_USERSPACE_FILE_FAULT),
+			seccomp.EqualTo(linux.OFFRAMP_USERSPACE_FILE_FAULT),
 			seccomp.AnyValue{},
 		},
 		seccomp.PerArg{
 			seccomp.NonNegativeFD{},
-			seccomp.EqualTo(linux.HEMI_USERSPACE_FILE_INVALIDATE),
+			seccomp.EqualTo(linux.OFFRAMP_USERSPACE_FILE_INVALIDATE),
 			seccomp.AnyValue{},
 		},
 		seccomp.PerArg{
 			seccomp.NonNegativeFD{},
-			seccomp.EqualTo(linux.HEMI_USERSPACE_SETUP_RELEASES),
+			seccomp.EqualTo(linux.OFFRAMP_USERSPACE_SETUP_RELEASES),
 			seccomp.AnyValue{},
 		},
 		seccomp.PerArg{
 			seccomp.NonNegativeFD{},
-			seccomp.EqualTo(linux.HEMI_USERSPACE_RESOLVE_HOT_ALIAS),
+			seccomp.EqualTo(linux.OFFRAMP_USERSPACE_RESOLVE_HOT_ALIAS),
 			seccomp.AnyValue{},
 		},
 		// These commands are needed for host FD.

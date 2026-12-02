@@ -27,7 +27,7 @@ TEXT ·cputicks(SB),NOSPLIT|NOFRAME,$0-8
 	MOVQ	AX, ret+0(FP)
 	RET
 
-TEXT ·hemiGvisorReleaseAliasReader(SB),NOSPLIT|NOFRAME,$0-8
+TEXT ·offrampGvisorReleaseAliasReader(SB),NOSPLIT|NOFRAME,$0-8
 	MOVQ	state+0(FP), AX
 	MOVQ	$0, 0(AX)
 	RET

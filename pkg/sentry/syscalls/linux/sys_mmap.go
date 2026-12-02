@@ -75,7 +75,7 @@ func (p *privateFileProvider) AddMapping(ctx context.Context, length, offset uin
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	// Observe the entire file, not a mirror of the original VMA. HEMI may
+	// Observe the entire file, not a mirror of the original VMA. OFFRAMP may
 	// extend/remap or fork that VMA without returning mapping control here.
 	// The inode token retains this registration while Host cache pages live,
 	// including after the last application VMA disappears.

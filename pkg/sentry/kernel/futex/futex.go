@@ -44,8 +44,8 @@ const (
 	// than a private anonymous memory mapping.
 	KindSharedMappable
 
-	// KindSharedHemi identifies a shared page managed outside Sentry's VMAs.
-	KindSharedHemi
+	// KindSharedOfframp identifies a shared page managed outside Sentry's VMAs.
+	KindSharedOfframp
 )
 
 // Key represents something that a futex waiter may wait on.
@@ -63,12 +63,12 @@ type Key struct {
 	// it isn't.
 	MappingIdentity memmap.MappingIdentity
 
-	// SharedID is a never-reused page ID for KindSharedHemi; otherwise zero.
+	// SharedID is a never-reused page ID for KindSharedOfframp; otherwise zero.
 	SharedID uint64
 
 	// If Kind is KindPrivate or KindSharedPrivate, Offset is the represented
 	// memory address. Otherwise, Offset is the represented offset into
-	// Mappable, or the byte offset within the page for KindSharedHemi.
+	// Mappable, or the byte offset within the page for KindSharedOfframp.
 	Offset uint64
 }
 
@@ -99,7 +99,7 @@ func (k *Key) matches(k2 *Key) bool {
 }
 
 func (k *Key) shared() bool {
-	return k.Kind == KindSharedMappable || k.Kind == KindSharedHemi
+	return k.Kind == KindSharedMappable || k.Kind == KindSharedOfframp
 }
 
 // Target abstracts memory accesses and keys.
@@ -116,7 +116,7 @@ type Target interface {
 	LoadUint32(addr hostarch.Addr) (uint32, error)
 
 	// GetSharedKey returns a Key with kind KindSharedPrivate or
-	// KindSharedMappable or KindSharedHemi corresponding to the memory at addr.
+	// KindSharedMappable or KindSharedOfframp corresponding to the memory at addr.
 	//
 	// If GetSharedKey returns a Key with a non-nil MappingIdentity, a
 	// reference is held on the MappingIdentity, which must be dropped by the
@@ -385,7 +385,7 @@ type Manager struct {
 	// futexes.
 	privateBuckets [bucketCount]bucket `state:"zerovalue"`
 
-	// sharedBucket is the bucket for KindSharedMappable/KindSharedHemi futexes. It
+	// sharedBucket is the bucket for KindSharedMappable/KindSharedOfframp futexes. It
 	// may be shared by multiple Managers. The sharedBucket pointer is
 	// immutable.
 	sharedBucket *bucket

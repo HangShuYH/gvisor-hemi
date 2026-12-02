@@ -37,50 +37,50 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 )
 
-const hemiGvisorDevicePath = "/dev/hemi_userspace"
+const offrampGvisorDevicePath = "/dev/offramp_userspace"
 
-const hemiGvisorUserMemMax = 16 * hostarch.PageSize
+const offrampGvisorUserMemMax = 16 * hostarch.PageSize
 
 const (
-	hemiGvisorRingLaneCount        = 32
-	hemiGvisorRingEntries          = linux.HEMI_USERSPACE_RING_ENTRIES
-	hemiGvisorRingDescriptorOffset = linux.HEMI_USERSPACE_RING_DESCRIPTOR_OFFSET
-	hemiGvisorRingDescriptorSize   = linux.HEMI_USERSPACE_RING_DESCRIPTOR_SIZE
-	hemiGvisorRingDataOffset       = linux.HEMI_USERSPACE_RING_DATA_OFFSET
-	hemiGvisorRingDataStride       = linux.HEMI_USERSPACE_RING_DATA_STRIDE
-	hemiGvisorRingSlotBytes        = hemiGvisorRingDataStride
-	hemiGvisorRingMapSize          = linux.HEMI_USERSPACE_RING_MMAP_SIZE
-	hemiGvisorRingBatchBytes       = linux.HEMI_USERSPACE_RING_MAX_BYTES
+	offrampGvisorRingLaneCount        = 32
+	offrampGvisorRingEntries          = linux.OFFRAMP_USERSPACE_RING_ENTRIES
+	offrampGvisorRingDescriptorOffset = linux.OFFRAMP_USERSPACE_RING_DESCRIPTOR_OFFSET
+	offrampGvisorRingDescriptorSize   = linux.OFFRAMP_USERSPACE_RING_DESCRIPTOR_SIZE
+	offrampGvisorRingDataOffset       = linux.OFFRAMP_USERSPACE_RING_DATA_OFFSET
+	offrampGvisorRingDataStride       = linux.OFFRAMP_USERSPACE_RING_DATA_STRIDE
+	offrampGvisorRingSlotBytes        = offrampGvisorRingDataStride
+	offrampGvisorRingMapSize          = linux.OFFRAMP_USERSPACE_RING_MMAP_SIZE
+	offrampGvisorRingBatchBytes       = linux.OFFRAMP_USERSPACE_RING_MAX_BYTES
 	// Small portal operations are cheaper through the legacy ioctl, which
 	// avoids ring lane acquisition and descriptor validation. This threshold
 	// keeps syscall metadata and futex-adjacent copies off the batching path.
-	hemiGvisorRingMinBytes     = 256
-	hemiGvisorHotAliasMinBytes = 1
+	offrampGvisorRingMinBytes     = 256
+	offrampGvisorHotAliasMinBytes = 1
 	// The hot-alias window for the per-syscall user-memory path covers one
 	// alias batch of up to 16 pages (64 KiB): the Host adaptor and core accept a
 	// resolve of at most that many pages, and the lease itself still spans the
 	// whole 2 MiB lane. A hit here removes both the ring lane acquisition and
 	// the ENTER_RING ioctl, which is what makes 64 KiB pipe/socket copies fast.
-	hemiGvisorHotAliasMaxBytes = 16 * hostarch.PageSize
+	offrampGvisorHotAliasMaxBytes = 16 * hostarch.PageSize
 	// Stream copies (AddressSpaceIOIter) batch through a 512 KiB ring lane, so
 	// the per-request ioctl saving is small while a copied store through the
 	// alias lane is measurably slower than filling the bounce buffer and
 	// letting the kernel write the application memory. Keep streaming copies at
 	// the page-sized window: they hit an already resident lane but never grow a
 	// large alias window of their own.
-	hemiGvisorStreamHotAliasMaxBytes = hostarch.PageSize
-	hemiGvisorHotAliasHitBytes       = hemiGvisorRingBatchBytes
-	hemiGvisorHotAliasSlots          = linux.HEMI_USERSPACE_HOT_ALIAS_SLOTS
-	hemiGvisorAtomicAliasWeight      = 4
-	hemiGvisorAliasLaneSize          = linux.HEMI_USERSPACE_HOT_ALIAS_LANE_SIZE
-	hemiGvisorAliasMetaSize          = linux.HEMI_USERSPACE_HOT_ALIAS_DATA_OFFSET
-	hemiGvisorAliasCacheWarmup       = 256
-	hemiGvisorAliasLaneWarmup        = 16
-	hemiGvisorCollisionWarmup        = 128
-	hemiGvisorAliasCandidates        = 2048
+	offrampGvisorStreamHotAliasMaxBytes = hostarch.PageSize
+	offrampGvisorHotAliasHitBytes       = offrampGvisorRingBatchBytes
+	offrampGvisorHotAliasSlots          = linux.OFFRAMP_USERSPACE_HOT_ALIAS_SLOTS
+	offrampGvisorAtomicAliasWeight      = 4
+	offrampGvisorAliasLaneSize          = linux.OFFRAMP_USERSPACE_HOT_ALIAS_LANE_SIZE
+	offrampGvisorAliasMetaSize          = linux.OFFRAMP_USERSPACE_HOT_ALIAS_DATA_OFFSET
+	offrampGvisorAliasCacheWarmup       = 256
+	offrampGvisorAliasLaneWarmup        = 16
+	offrampGvisorCollisionWarmup        = 128
+	offrampGvisorAliasCandidates        = 2048
 )
 
-var hemiGvisorZeroBuffer [hemiGvisorRingBatchBytes]byte
+var offrampGvisorZeroBuffer [offrampGvisorRingBatchBytes]byte
 
 var (
 	_ platform.AddressSpaceInitializer               = (*subprocess)(nil)
@@ -92,72 +92,72 @@ var (
 	_ platform.AddressSpacePrivateFileMapper         = (*subprocess)(nil)
 )
 
-type hemiGvisorRingEnterFunc func(int32, *linux.HemiUserspaceRingEnter) unix.Errno
+type offrampGvisorRingEnterFunc func(int32, *linux.OfframpUserspaceRingEnter) unix.Errno
 
-// hemiGvisorRingEnterError reports an ENTER ioctl rejected before the kernel
+// offrampGvisorRingEnterError reports an ENTER ioctl rejected before the kernel
 // processed any descriptor in the submitted batch. Previously completed
 // batches remain reflected in the progress returned alongside this error.
-type hemiGvisorRingEnterError struct {
+type offrampGvisorRingEnterError struct {
 	errno unix.Errno
 }
 
-// hemiGvisorHotAliasCache is direct-mapped by 2 MiB source range. Reader
+// offrampGvisorHotAliasCache is direct-mapped by 2 MiB source range. Reader
 // announcements let the Host safely replace a cold published generation.
-type hemiGvisorHotAliasCache struct {
+type offrampGvisorHotAliasCache struct {
 	setupMu  sync.Mutex
 	setupErr error
 	ready    uint32 // Publishes mapping after successful AS-FD mmap.
 	mapping  []byte
-	seen     [hemiGvisorAliasCandidates]atomic.Uint64
-	observed [hemiGvisorAliasCandidates]atomic.Uint64
+	seen     [offrampGvisorAliasCandidates]atomic.Uint64
+	observed [offrampGvisorAliasCandidates]atomic.Uint64
 }
 
-type hemiGvisorHotAliasAccess struct {
-	cache  *hemiGvisorHotAliasCache
-	reader *linux.HemiUserspaceHotAliasReader
+type offrampGvisorHotAliasAccess struct {
+	cache  *offrampGvisorHotAliasCache
+	reader *linux.OfframpUserspaceHotAliasReader
 	ptr    unsafe.Pointer
 }
 
-func (a hemiGvisorHotAliasAccess) release() {
+func (a offrampGvisorHotAliasAccess) release() {
 	runtime.KeepAlive(a.cache.mapping)
-	hemiGvisorReleaseAliasReader(&a.reader.State)
+	offrampGvisorReleaseAliasReader(&a.reader.State)
 }
 
-func (e *hemiGvisorRingEnterError) Error() string {
-	return fmt.Sprintf("HEMI gVisor ring enter: %v", e.errno)
+func (e *offrampGvisorRingEnterError) Error() string {
+	return fmt.Sprintf("OFFRAMP gVisor ring enter: %v", e.errno)
 }
 
-func (e *hemiGvisorRingEnterError) Unwrap() error {
+func (e *offrampGvisorRingEnterError) Unwrap() error {
 	return e.errno
 }
 
-type hemiGvisorRingLane struct {
+type offrampGvisorRingLane struct {
 	leased  atomic.Uint32
 	_       [60]byte // Keep independently written lease words off shared cache lines.
 	ringID  uint64
 	mapping []byte
 }
 
-// hemiGvisorRingPool keeps the uncontended acquire/release path local to a
+// offrampGvisorRingPool keeps the uncontended acquire/release path local to a
 // lane. The condition variable is used only when every lane is leased.
-type hemiGvisorRingPool struct {
-	lanes   []*hemiGvisorRingLane
+type offrampGvisorRingPool struct {
+	lanes   []*offrampGvisorRingLane
 	waitMu  sync.Mutex
 	wait    *sync.Cond
 	waiters atomic.Int32
 }
 
-type hemiGvisorDeviceState struct {
+type offrampGvisorDeviceState struct {
 	file             *fd.FD
 	fd               int32
 	sharedAnonymous  bool
 	fileInvalidation bool
 
-	ringPool *hemiGvisorRingPool
+	ringPool *offrampGvisorRingPool
 
 	tokenMu   sync.Mutex
 	nextToken uint64
-	tokens    map[uint64]hemiGvisorToken
+	tokens    map[uint64]offrampGvisorToken
 	inodes    map[platform.PrivateFileIdentity]uint64
 
 	releaseMapping []byte
@@ -166,72 +166,72 @@ type hemiGvisorDeviceState struct {
 	releaseWake    chan struct{}
 }
 
-type hemiGvisorToken struct {
+type offrampGvisorToken struct {
 	kind     uint32
 	provider platform.PrivateFileProvider
 	identity platform.PrivateFileIdentity
 	refs     uint64
 }
 
-var hemiGvisorDevice = struct {
+var offrampGvisorDevice = struct {
 	sync.Mutex
-	state *hemiGvisorDeviceState
+	state *offrampGvisorDeviceState
 }{}
 
-func hemiGvisorOpenDevice(devicePath string) (*fd.FD, error) {
+func offrampGvisorOpenDevice(devicePath string) (*fd.FD, error) {
 	if devicePath == "" {
-		devicePath = hemiGvisorDevicePath
+		devicePath = offrampGvisorDevicePath
 	}
 	f, err := fd.Open(devicePath, unix.O_RDWR|unix.O_CLOEXEC, 0)
 	if err != nil {
 		if errors.Is(err, unix.ENOENT) || errors.Is(err, unix.ENODEV) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("opening HEMI gVisor device file (%s): %w", devicePath, err)
+		return nil, fmt.Errorf("opening OFFRAMP gVisor device file (%s): %w", devicePath, err)
 	}
 	return f, nil
 }
 
-func hemiGvisorSetDeviceFD(deviceFile *fd.FD) {
+func offrampGvisorSetDeviceFD(deviceFile *fd.FD) {
 	if deviceFile == nil {
 		return
 	}
 	deviceFD := int32(deviceFile.FD())
-	releaseMapping, releaseSetup, err := hemiGvisorSetupReleaseQueues(deviceFD)
+	releaseMapping, releaseSetup, err := offrampGvisorSetupReleaseQueues(deviceFD)
 	if err != nil {
-		log.Warningf("HEMI release queue setup failed; disabling HEMI: %v", err)
+		log.Warningf("OFFRAMP release queue setup failed; disabling OFFRAMP: %v", err)
 		return
 	}
-	state := &hemiGvisorDeviceState{
+	state := &offrampGvisorDeviceState{
 		file:           deviceFile,
 		fd:             deviceFD,
-		tokens:         make(map[uint64]hemiGvisorToken),
+		tokens:         make(map[uint64]offrampGvisorToken),
 		inodes:         make(map[platform.PrivateFileIdentity]uint64),
 		releaseMapping: releaseMapping,
 		releaseCount:   releaseSetup.QueueCount,
 		releaseStride:  releaseSetup.QueueStride,
 		releaseWake:    make(chan struct{}, 1),
 	}
-	state.ringPool = hemiGvisorSetupRingPool(state.fd)
+	state.ringPool = offrampGvisorSetupRingPool(state.fd)
 	// Opt in only after supporting stable shared futex keys. An older Host
 	// rejects the ioctl and continues forwarding shared mmap to the Sentry.
 	state.sharedAnonymous = hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(state.fd), uintptr(linux.HEMI_USERSPACE_ENABLE_SHARED),
+		unix.SYS_IOCTL, uintptr(state.fd), uintptr(linux.OFFRAMP_USERSPACE_ENABLE_SHARED),
 		0, 0, 0, 0) == 0
-	fileInvalidation := linux.HemiUserspaceFileInvalidate{
-		Phase: linux.HEMI_USERSPACE_FILE_INVALIDATE_ENABLE,
+	fileInvalidation := linux.OfframpUserspaceFileInvalidate{
+		Phase: linux.OFFRAMP_USERSPACE_FILE_INVALIDATE_ENABLE,
 	}
 	state.fileInvalidation = hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(state.fd), uintptr(linux.HEMI_USERSPACE_FILE_INVALIDATE),
+		unix.SYS_IOCTL, uintptr(state.fd), uintptr(linux.OFFRAMP_USERSPACE_FILE_INVALIDATE),
 		uintptr(unsafe.Pointer(&fileInvalidation)), 0, 0, 0) == 0
 
-	hemiGvisorDevice.Lock()
-	hemiGvisorDevice.state = state
-	hemiGvisorDevice.Unlock()
+	offrampGvisorDevice.Lock()
+	offrampGvisorDevice.state = state
+	offrampGvisorDevice.Unlock()
 	go state.drainReleaseLoop()
 }
 
-func (d *hemiGvisorDeviceState) drainReleaseLoop() {
+func (d *offrampGvisorDeviceState) drainReleaseLoop() {
 	ticker := time.NewTicker(10 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -240,12 +240,12 @@ func (d *hemiGvisorDeviceState) drainReleaseLoop() {
 		case <-d.releaseWake:
 		}
 		if err := d.drainReleases(context.Background()); err != nil {
-			log.Warningf("HEMI gVisor periodic release drain failed: %v", err)
+			log.Warningf("OFFRAMP gVisor periodic release drain failed: %v", err)
 		}
 	}
 }
 
-func (d *hemiGvisorDeviceState) notifyReleaseDrain() {
+func (d *offrampGvisorDeviceState) notifyReleaseDrain() {
 	if d == nil || d.releaseWake == nil || !d.releasesPending() {
 		return
 	}
@@ -255,10 +255,10 @@ func (d *hemiGvisorDeviceState) notifyReleaseDrain() {
 	}
 }
 
-func (d *hemiGvisorDeviceState) releasesPending() bool {
+func (d *offrampGvisorDeviceState) releasesPending() bool {
 	for queue := uint32(0); queue < d.releaseCount; queue++ {
 		offset := uint64(queue) * uint64(d.releaseStride)
-		ring := (*linux.HemiUserspaceReleaseRing)(
+		ring := (*linux.OfframpUserspaceReleaseRing)(
 			unsafe.Pointer(&d.releaseMapping[offset]))
 		if atomic.LoadUint32(&ring.Head) != atomic.LoadUint32(&ring.Tail) {
 			return true
@@ -267,32 +267,32 @@ func (d *hemiGvisorDeviceState) releasesPending() bool {
 	return false
 }
 
-func hemiGvisorCurrentDevice() *hemiGvisorDeviceState {
-	hemiGvisorDevice.Lock()
-	defer hemiGvisorDevice.Unlock()
-	return hemiGvisorDevice.state
+func offrampGvisorCurrentDevice() *offrampGvisorDeviceState {
+	offrampGvisorDevice.Lock()
+	defer offrampGvisorDevice.Unlock()
+	return offrampGvisorDevice.state
 }
 
-func hemiGvisorSetupReleaseQueues(deviceFD int32) ([]byte, linux.HemiUserspaceReleaseSetup, error) {
-	setup := linux.HemiUserspaceReleaseSetup{}
+func offrampGvisorSetupReleaseQueues(deviceFD int32) ([]byte, linux.OfframpUserspaceReleaseSetup, error) {
+	setup := linux.OfframpUserspaceReleaseSetup{}
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(deviceFD), uintptr(linux.HEMI_USERSPACE_SETUP_RELEASES),
+		unix.SYS_IOCTL, uintptr(deviceFD), uintptr(linux.OFFRAMP_USERSPACE_SETUP_RELEASES),
 		uintptr(unsafe.Pointer(&setup)), 0, 0, 0)
 	if errno != 0 {
 		return nil, setup, errno
 	}
-	ringSize := uint64((*linux.HemiUserspaceReleaseRing)(nil).SizeBytes())
+	ringSize := uint64((*linux.OfframpUserspaceReleaseRing)(nil).SizeBytes())
 	required := uint64(setup.QueueCount) * uint64(setup.QueueStride)
 	if setup.QueueCount == 0 ||
 		setup.QueueStride < uint32(ringSize) ||
-		setup.QueueStride != linux.HEMI_USERSPACE_RELEASE_QUEUE_STRIDE ||
+		setup.QueueStride != linux.OFFRAMP_USERSPACE_RELEASE_QUEUE_STRIDE ||
 		required > setup.MmapSize ||
 		setup.MmapSize == 0 ||
 		setup.MmapSize%uint64(hostarch.PageSize) != 0 ||
 		setup.MmapOffset%uint64(hostarch.PageSize) != 0 ||
 		uint64(uintptr(setup.MmapSize)) != setup.MmapSize ||
 		uint64(uintptr(setup.MmapOffset)) != setup.MmapOffset {
-		return nil, setup, fmt.Errorf("invalid HEMI release queue setup: %+v", setup)
+		return nil, setup, fmt.Errorf("invalid OFFRAMP release queue setup: %+v", setup)
 	}
 	mapping, err := memutil.MapSlice(
 		0, uintptr(setup.MmapSize), unix.PROT_READ|unix.PROT_WRITE,
@@ -303,55 +303,55 @@ func hemiGvisorSetupReleaseQueues(deviceFD int32) ([]byte, linux.HemiUserspaceRe
 	return mapping, setup, nil
 }
 
-func hemiGvisorHotAliasClass(access uint32) uint64 {
-	if access&linux.HEMI_USERSPACE_ACCESS_WRITE == 0 {
+func offrampGvisorHotAliasClass(access uint32) uint64 {
+	if access&linux.OFFRAMP_USERSPACE_ACCESS_WRITE == 0 {
 		return 0
 	}
-	if access&linux.HEMI_USERSPACE_ACCESS_IGNORE_PERMISSIONS != 0 {
+	if access&linux.OFFRAMP_USERSPACE_ACCESS_IGNORE_PERMISSIONS != 0 {
 		return 1
 	}
 	return 2
 }
 
-func hemiGvisorAliasPageBase(addr hostarch.Addr) uint64 {
-	return uint64(addr) &^ uint64(hemiGvisorAliasLaneSize-1)
+func offrampGvisorAliasPageBase(addr hostarch.Addr) uint64 {
+	return uint64(addr) &^ uint64(offrampGvisorAliasLaneSize-1)
 }
 
-func (s *subprocess) hemiGvisorAdmitHotAliasCache() bool {
+func (s *subprocess) offrampGvisorAdmitHotAliasCache() bool {
 	// Count workload activity, not consecutive accesses to one lane: a busy
 	// workload can alternate stack and heap forever without such a streak.
 	// Per-lane admission below still decides which pages deserve aliases.
-	return s.hemiGvisorHotAliasAdmission.Add(1) >= hemiGvisorAliasCacheWarmup
+	return s.offrampGvisorHotAliasAdmission.Add(1) >= offrampGvisorAliasCacheWarmup
 }
 
-func hemiGvisorHotAliasSlot(addr hostarch.Addr) uint32 {
-	return uint32(uint64(addr)/uint64(hemiGvisorAliasLaneSize)) &
-		(hemiGvisorHotAliasSlots - 1)
+func offrampGvisorHotAliasSlot(addr hostarch.Addr) uint32 {
+	return uint32(uint64(addr)/uint64(offrampGvisorAliasLaneSize)) &
+		(offrampGvisorHotAliasSlots - 1)
 }
 
-func hemiGvisorHotAliasCandidate(addr hostarch.Addr) uint32 {
-	return uint32(uint64(addr)/uint64(hemiGvisorAliasLaneSize)) &
-		(hemiGvisorAliasCandidates - 1)
+func offrampGvisorHotAliasCandidate(addr hostarch.Addr) uint32 {
+	return uint32(uint64(addr)/uint64(offrampGvisorAliasLaneSize)) &
+		(offrampGvisorAliasCandidates - 1)
 }
 
-func (c *hemiGvisorHotAliasCache) descriptor(slot uint32) *linux.HemiUserspaceHotAliasDescriptor {
-	offset := uintptr(slot) * unsafe.Sizeof(linux.HemiUserspaceHotAliasDescriptor{})
-	return (*linux.HemiUserspaceHotAliasDescriptor)(unsafe.Pointer(&c.mapping[offset]))
+func (c *offrampGvisorHotAliasCache) descriptor(slot uint32) *linux.OfframpUserspaceHotAliasDescriptor {
+	offset := uintptr(slot) * unsafe.Sizeof(linux.OfframpUserspaceHotAliasDescriptor{})
+	return (*linux.OfframpUserspaceHotAliasDescriptor)(unsafe.Pointer(&c.mapping[offset]))
 }
 
-func (c *hemiGvisorHotAliasCache) reader(slot, shard uint32) *linux.HemiUserspaceHotAliasReader {
-	offset := uintptr(linux.HEMI_USERSPACE_HOT_ALIAS_READER_OFFSET) +
-		uintptr(slot*linux.HEMI_USERSPACE_HOT_ALIAS_READER_SHARDS+shard)*
-			unsafe.Sizeof(linux.HemiUserspaceHotAliasReader{})
-	return (*linux.HemiUserspaceHotAliasReader)(unsafe.Pointer(&c.mapping[offset]))
+func (c *offrampGvisorHotAliasCache) reader(slot, shard uint32) *linux.OfframpUserspaceHotAliasReader {
+	offset := uintptr(linux.OFFRAMP_USERSPACE_HOT_ALIAS_READER_OFFSET) +
+		uintptr(slot*linux.OFFRAMP_USERSPACE_HOT_ALIAS_READER_SHARDS+shard)*
+			unsafe.Sizeof(linux.OfframpUserspaceHotAliasReader{})
+	return (*linux.OfframpUserspaceHotAliasReader)(unsafe.Pointer(&c.mapping[offset]))
 }
 
-func (c *hemiGvisorHotAliasCache) acquireReader(slot, generation uint32) *linux.HemiUserspaceHotAliasReader {
+func (c *offrampGvisorHotAliasCache) acquireReader(slot, generation uint32) *linux.OfframpUserspaceHotAliasReader {
 	var marker byte
 	start := uint32(uintptr(unsafe.Pointer(&marker))>>6) &
-		(linux.HEMI_USERSPACE_HOT_ALIAS_READER_SHARDS - 1)
-	for i := uint32(0); i < linux.HEMI_USERSPACE_HOT_ALIAS_READER_SHARDS; i++ {
-		reader := c.reader(slot, (start+i)&(linux.HEMI_USERSPACE_HOT_ALIAS_READER_SHARDS-1))
+		(linux.OFFRAMP_USERSPACE_HOT_ALIAS_READER_SHARDS - 1)
+	for i := uint32(0); i < linux.OFFRAMP_USERSPACE_HOT_ALIAS_READER_SHARDS; i++ {
+		reader := c.reader(slot, (start+i)&(linux.OFFRAMP_USERSPACE_HOT_ALIAS_READER_SHARDS-1))
 		// A reader owns one sharded record until the direct access finishes.
 		// Publishing the generation before rechecking the descriptor closes
 		// the race with Host revocation without a refcounted CAS loop.
@@ -362,29 +362,29 @@ func (c *hemiGvisorHotAliasCache) acquireReader(slot, generation uint32) *linux.
 	return nil
 }
 
-func (c *hemiGvisorHotAliasCache) pointer(slot uint32, addr hostarch.Addr) unsafe.Pointer {
-	offset := int(hemiGvisorAliasMetaSize) + int(slot)*int(hemiGvisorAliasLaneSize) +
-		int(uint64(addr)&uint64(hemiGvisorAliasLaneSize-1))
+func (c *offrampGvisorHotAliasCache) pointer(slot uint32, addr hostarch.Addr) unsafe.Pointer {
+	offset := int(offrampGvisorAliasMetaSize) + int(slot)*int(offrampGvisorAliasLaneSize) +
+		int(uint64(addr)&uint64(offrampGvisorAliasLaneSize-1))
 	return unsafe.Pointer(&c.mapping[offset])
 }
 
-func (c *hemiGvisorHotAliasCache) loadSlot(slot uint32, addr hostarch.Addr, length int, access uint32) (hemiGvisorHotAliasAccess, bool) {
+func (c *offrampGvisorHotAliasCache) loadSlot(slot uint32, addr hostarch.Addr, length int, access uint32) (offrampGvisorHotAliasAccess, bool) {
 	// Borrowed PTEs enforce the source mapping's actual permissions.
-	if access&linux.HEMI_USERSPACE_ACCESS_IGNORE_PERMISSIONS != 0 {
-		return hemiGvisorHotAliasAccess{}, false
+	if access&linux.OFFRAMP_USERSPACE_ACCESS_IGNORE_PERMISSIONS != 0 {
+		return offrampGvisorHotAliasAccess{}, false
 	}
 	desc := c.descriptor(slot)
 	generation := atomic.LoadUint32(&desc.Generation)
 	if generation == 0 {
-		return hemiGvisorHotAliasAccess{}, false
+		return offrampGvisorHotAliasAccess{}, false
 	}
-	if desc.PageBase != hemiGvisorAliasPageBase(addr) ||
-		uint64(desc.Access) < hemiGvisorHotAliasClass(access) {
-		return hemiGvisorHotAliasAccess{}, false
+	if desc.PageBase != offrampGvisorAliasPageBase(addr) ||
+		uint64(desc.Access) < offrampGvisorHotAliasClass(access) {
+		return offrampGvisorHotAliasAccess{}, false
 	}
 	offset := uint64(addr) - desc.PageBase
-	if length <= 0 || uint64(length) > uint64(hemiGvisorAliasLaneSize)-offset {
-		return hemiGvisorHotAliasAccess{}, false
+	if length <= 0 || uint64(length) > uint64(offrampGvisorAliasLaneSize)-offset {
+		return offrampGvisorHotAliasAccess{}, false
 	}
 	first := offset >> hostarch.PageShift
 	last := (offset + uint64(length) - 1) >> hostarch.PageShift
@@ -392,11 +392,11 @@ func (c *hemiGvisorHotAliasCache) loadSlot(slot uint32, addr hostarch.Addr, leng
 	lastWord := last / 64
 	reader := c.acquireReader(slot, generation)
 	if reader == nil {
-		return hemiGvisorHotAliasAccess{}, false
+		return offrampGvisorHotAliasAccess{}, false
 	}
 	if atomic.LoadUint32(&desc.Generation) != generation {
-		(hemiGvisorHotAliasAccess{cache: c, reader: reader}).release()
-		return hemiGvisorHotAliasAccess{}, false
+		(offrampGvisorHotAliasAccess{cache: c, reader: reader}).release()
+		return offrampGvisorHotAliasAccess{}, false
 	}
 	for word := firstWord; word <= lastWord; word++ {
 		mask := ^uint64(0) << (first & 63)
@@ -407,41 +407,41 @@ func (c *hemiGvisorHotAliasCache) loadSlot(slot uint32, addr hostarch.Addr, leng
 			mask &= uint64(1)<<((last&63)+1) - 1
 		}
 		if atomic.LoadUint64(&desc.Present[word])&mask != mask {
-			(hemiGvisorHotAliasAccess{cache: c, reader: reader}).release()
-			return hemiGvisorHotAliasAccess{}, false
+			(offrampGvisorHotAliasAccess{cache: c, reader: reader}).release()
+			return offrampGvisorHotAliasAccess{}, false
 		}
 	}
-	return hemiGvisorHotAliasAccess{
+	return offrampGvisorHotAliasAccess{
 		cache:  c,
 		reader: reader,
 		ptr:    c.pointer(slot, addr),
 	}, true
 }
 
-func (c *hemiGvisorHotAliasCache) load(addr hostarch.Addr, length int, access uint32) (uint32, hemiGvisorHotAliasAccess, bool) {
-	slot := hemiGvisorHotAliasSlot(addr)
+func (c *offrampGvisorHotAliasCache) load(addr hostarch.Addr, length int, access uint32) (uint32, offrampGvisorHotAliasAccess, bool) {
+	slot := offrampGvisorHotAliasSlot(addr)
 	if atomic.LoadUint32(&c.ready) == 0 {
-		return slot, hemiGvisorHotAliasAccess{}, false
+		return slot, offrampGvisorHotAliasAccess{}, false
 	}
 	if alias, ok := c.loadSlot(slot, addr, length, access); ok {
 		return slot, alias, true
 	}
-	return slot, hemiGvisorHotAliasAccess{}, false
+	return slot, offrampGvisorHotAliasAccess{}, false
 }
 
-func (c *hemiGvisorHotAliasCache) admitLane(addr hostarch.Addr, generation uint32, collision bool) bool {
-	index := hemiGvisorHotAliasCandidate(addr)
+func (c *offrampGvisorHotAliasCache) admitLane(addr hostarch.Addr, generation uint32, collision bool) bool {
+	index := offrampGvisorHotAliasCandidate(addr)
 	candidate := &c.seen[index]
-	base := hemiGvisorAliasPageBase(addr)
-	warmup := uint64(hemiGvisorAliasLaneWarmup)
+	base := offrampGvisorAliasPageBase(addr)
+	warmup := uint64(offrampGvisorAliasLaneWarmup)
 	if collision {
-		warmup = hemiGvisorCollisionWarmup
+		warmup = offrampGvisorCollisionWarmup
 	}
 	for {
 		state := candidate.Load()
-		count := state & uint64(hemiGvisorAliasLaneSize-1)
+		count := state & uint64(offrampGvisorAliasLaneSize-1)
 		next := base | 1
-		if state&^uint64(hemiGvisorAliasLaneSize-1) == base {
+		if state&^uint64(offrampGvisorAliasLaneSize-1) == base {
 			if count >= warmup {
 				if !collision {
 					return true
@@ -459,33 +459,33 @@ func (c *hemiGvisorHotAliasCache) admitLane(addr hostarch.Addr, generation uint3
 			next = base | (count + 1)
 		}
 		if candidate.CompareAndSwap(state, next) {
-			if state&^uint64(hemiGvisorAliasLaneSize-1) != base {
+			if state&^uint64(offrampGvisorAliasLaneSize-1) != base {
 				c.observed[index].Store(0)
 			}
-			if collision && next&uint64(hemiGvisorAliasLaneSize-1) >= warmup {
+			if collision && next&uint64(offrampGvisorAliasLaneSize-1) >= warmup {
 				continue
 			}
-			return next&uint64(hemiGvisorAliasLaneSize-1) >= warmup
+			return next&uint64(offrampGvisorAliasLaneSize-1) >= warmup
 		}
 	}
 }
 
-func (c *hemiGvisorHotAliasCache) resetLaneAdmission(addr hostarch.Addr) {
-	index := hemiGvisorHotAliasCandidate(addr)
-	c.seen[index].Store(hemiGvisorAliasPageBase(addr))
+func (c *offrampGvisorHotAliasCache) resetLaneAdmission(addr hostarch.Addr) {
+	index := offrampGvisorHotAliasCandidate(addr)
+	c.seen[index].Store(offrampGvisorAliasPageBase(addr))
 	c.observed[index].Store(0)
 }
 
-func (s *subprocess) hemiGvisorMapHotAlias(cache *hemiGvisorHotAliasCache) error {
-	device := s.hemiGvisorDevice
-	if device == nil || !s.hemiGvisorActive() {
+func (s *subprocess) offrampGvisorMapHotAlias(cache *offrampGvisorHotAliasCache) error {
+	device := s.offrampGvisorDevice
+	if device == nil || !s.offrampGvisorActive() {
 		return platform.AddressSpaceIOUnavailable{}
 	}
 	// The mmap offset selects the protocol. A mismatched Host rejects mmap,
 	// leaving host-mediated access available without a half-created cache.
 	mapping, err := memutil.MapSlice(
-		0, uintptr(linux.HEMI_USERSPACE_HOT_ALIAS_MMAP_SIZE), unix.PROT_READ|unix.PROT_WRITE,
-		unix.MAP_SHARED, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_HOT_ALIAS_MMAP_OFFSET))
+		0, uintptr(linux.OFFRAMP_USERSPACE_HOT_ALIAS_MMAP_SIZE), unix.PROT_READ|unix.PROT_WRITE,
+		unix.MAP_SHARED, uintptr(s.offrampGvisorASFD), uintptr(linux.OFFRAMP_USERSPACE_HOT_ALIAS_MMAP_OFFSET))
 	if err != nil {
 		return err
 	}
@@ -494,7 +494,7 @@ func (s *subprocess) hemiGvisorMapHotAlias(cache *hemiGvisorHotAliasCache) error
 	return nil
 }
 
-func (s *subprocess) hemiGvisorEnsureHotAlias(cache *hemiGvisorHotAliasCache) error {
+func (s *subprocess) offrampGvisorEnsureHotAlias(cache *offrampGvisorHotAliasCache) error {
 	if atomic.LoadUint32(&cache.ready) != 0 {
 		return nil
 	}
@@ -506,11 +506,11 @@ func (s *subprocess) hemiGvisorEnsureHotAlias(cache *hemiGvisorHotAliasCache) er
 	if cache.setupErr != nil {
 		return cache.setupErr
 	}
-	if err := s.hemiGvisorMapHotAlias(cache); err != nil {
+	if err := s.offrampGvisorMapHotAlias(cache); err != nil {
 		// Mapping changes may temporarily exclude mmap. Fall back for this
 		// access and let later lane admission retry, without spinning here.
 		if err != unix.EAGAIN {
-			log.Debugf("HEMI hot alias unavailable for AS FD %d: %v", s.hemiGvisorASFD, err)
+			log.Debugf("OFFRAMP hot alias unavailable for AS FD %d: %v", s.offrampGvisorASFD, err)
 			cache.setupErr = platform.AddressSpaceIOUnavailable{}
 		}
 		return platform.AddressSpaceIOUnavailable{}
@@ -518,33 +518,33 @@ func (s *subprocess) hemiGvisorEnsureHotAlias(cache *hemiGvisorHotAliasCache) er
 	return nil
 }
 
-func (s *subprocess) hemiGvisorResolveHotAlias(addr hostarch.Addr, length int, access uint32) (uint32, hemiGvisorHotAliasAccess, error) {
-	cache := s.hemiGvisorHotAlias.Load()
-	if cache == nil || s.hemiGvisorDevice == nil || !s.hemiGvisorActive() {
-		return 0, hemiGvisorHotAliasAccess{}, platform.AddressSpaceIOUnavailable{}
+func (s *subprocess) offrampGvisorResolveHotAlias(addr hostarch.Addr, length int, access uint32) (uint32, offrampGvisorHotAliasAccess, error) {
+	cache := s.offrampGvisorHotAlias.Load()
+	if cache == nil || s.offrampGvisorDevice == nil || !s.offrampGvisorActive() {
+		return 0, offrampGvisorHotAliasAccess{}, platform.AddressSpaceIOUnavailable{}
 	}
-	slot := hemiGvisorHotAliasSlot(addr)
+	slot := offrampGvisorHotAliasSlot(addr)
 	if slot, alias, ok := cache.load(addr, length, access); ok {
 		return slot, alias, nil
 	}
-	if err := s.hemiGvisorEnsureHotAlias(cache); err != nil {
-		return 0, hemiGvisorHotAliasAccess{}, err
+	if err := s.offrampGvisorEnsureHotAlias(cache); err != nil {
+		return 0, offrampGvisorHotAliasAccess{}, err
 	}
 
-	req := linux.HemiUserspaceHotAliasResolve{
+	req := linux.OfframpUserspaceHotAliasResolve{
 		Addr:   uint64(addr),
 		Slot:   slot,
 		Access: access,
 		Len:    uint32(length),
 	}
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_RESOLVE_HOT_ALIAS),
+		unix.SYS_IOCTL, uintptr(s.offrampGvisorASFD), uintptr(linux.OFFRAMP_USERSPACE_RESOLVE_HOT_ALIAS),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	if errno != 0 {
-		return 0, hemiGvisorHotAliasAccess{}, fmt.Errorf("HEMI hot-alias resolve ioctl: %w", errno)
+		return 0, offrampGvisorHotAliasAccess{}, fmt.Errorf("OFFRAMP hot-alias resolve ioctl: %w", errno)
 	}
 	if req.Result > 0 {
-		return 0, hemiGvisorHotAliasAccess{}, fmt.Errorf("HEMI hot-alias resolve returned invalid result %d", req.Result)
+		return 0, offrampGvisorHotAliasAccess{}, fmt.Errorf("OFFRAMP hot-alias resolve returned invalid result %d", req.Result)
 	}
 	if req.Result != 0 {
 		faultAddr := hostarch.Addr(req.FaultAddr)
@@ -553,13 +553,13 @@ func (s *subprocess) hemiGvisorResolveHotAlias(addr hostarch.Addr, length int, a
 		}
 		switch unix.Errno(-req.Result) {
 		case unix.EFAULT:
-			return 0, hemiGvisorHotAliasAccess{}, platform.SegmentationFault{Addr: faultAddr}
+			return 0, offrampGvisorHotAliasAccess{}, platform.SegmentationFault{Addr: faultAddr}
 		case unix.EAGAIN:
-			return 0, hemiGvisorHotAliasAccess{}, platform.AddressSpaceFileFault{Addr: faultAddr}
+			return 0, offrampGvisorHotAliasAccess{}, platform.AddressSpaceFileFault{Addr: faultAddr}
 		case unix.EBUSY, unix.EEXIST:
-			return 0, hemiGvisorHotAliasAccess{}, platform.AddressSpaceIOUnavailable{}
+			return 0, offrampGvisorHotAliasAccess{}, platform.AddressSpaceIOUnavailable{}
 		default:
-			return 0, hemiGvisorHotAliasAccess{}, fmt.Errorf("HEMI hot-alias resolve: %w", unix.Errno(-req.Result))
+			return 0, offrampGvisorHotAliasAccess{}, fmt.Errorf("OFFRAMP hot-alias resolve: %w", unix.Errno(-req.Result))
 		}
 	}
 	if _, alias, ok := cache.load(addr, length, access); ok {
@@ -567,94 +567,94 @@ func (s *subprocess) hemiGvisorResolveHotAlias(addr hostarch.Addr, length int, a
 	}
 	// Resolve publishes a cache entry, not a reader lease. Revocation or
 	// reader contention may win before load(); neither makes the GVA invalid.
-	return 0, hemiGvisorHotAliasAccess{}, platform.AddressSpaceIOUnavailable{}
+	return 0, offrampGvisorHotAliasAccess{}, platform.AddressSpaceIOUnavailable{}
 }
 
-func (s *subprocess) hemiGvisorGetHotAlias(addr hostarch.Addr, length int, access uint32) (hemiGvisorHotAliasAccess, error, bool) {
-	if access&linux.HEMI_USERSPACE_ACCESS_IGNORE_PERMISSIONS != 0 {
-		return hemiGvisorHotAliasAccess{}, nil, false
+func (s *subprocess) offrampGvisorGetHotAlias(addr hostarch.Addr, length int, access uint32) (offrampGvisorHotAliasAccess, error, bool) {
+	if access&linux.OFFRAMP_USERSPACE_ACCESS_IGNORE_PERMISSIONS != 0 {
+		return offrampGvisorHotAliasAccess{}, nil, false
 	}
-	if length < hemiGvisorHotAliasMinBytes || length > hemiGvisorHotAliasMaxBytes ||
-		hemiGvisorAliasPageBase(addr) != hemiGvisorAliasPageBase(addr+hostarch.Addr(length-1)) {
-		return hemiGvisorHotAliasAccess{}, nil, false
+	if length < offrampGvisorHotAliasMinBytes || length > offrampGvisorHotAliasMaxBytes ||
+		offrampGvisorAliasPageBase(addr) != offrampGvisorAliasPageBase(addr+hostarch.Addr(length-1)) {
+		return offrampGvisorHotAliasAccess{}, nil, false
 	}
-	cache := s.hemiGvisorHotAlias.Load()
+	cache := s.offrampGvisorHotAlias.Load()
 	if cache == nil {
-		if !s.hemiGvisorAdmitHotAliasCache() {
-			return hemiGvisorHotAliasAccess{}, nil, false
+		if !s.offrampGvisorAdmitHotAliasCache() {
+			return offrampGvisorHotAliasAccess{}, nil, false
 		}
-		candidate := new(hemiGvisorHotAliasCache)
-		index := hemiGvisorHotAliasCandidate(addr)
+		candidate := new(offrampGvisorHotAliasCache)
+		index := offrampGvisorHotAliasCandidate(addr)
 		candidate.seen[index].Store(
-			hemiGvisorAliasPageBase(addr) | hemiGvisorAliasLaneWarmup)
-		if s.hemiGvisorHotAlias.CompareAndSwap(nil, candidate) {
+			offrampGvisorAliasPageBase(addr) | offrampGvisorAliasLaneWarmup)
+		if s.offrampGvisorHotAlias.CompareAndSwap(nil, candidate) {
 			cache = candidate
 		} else {
-			cache = s.hemiGvisorHotAlias.Load()
+			cache = s.offrampGvisorHotAlias.Load()
 		}
 	}
 	if _, alias, hit := cache.load(addr, length, access); hit {
 		return alias, nil, true
 	}
-	slot := hemiGvisorHotAliasSlot(addr)
+	slot := offrampGvisorHotAliasSlot(addr)
 	var generation uint32
 	collision := false
 	if atomic.LoadUint32(&cache.ready) != 0 {
 		desc := cache.descriptor(slot)
 		generation = atomic.LoadUint32(&desc.Generation)
 		collision = generation != 0 &&
-			desc.PageBase != hemiGvisorAliasPageBase(addr)
+			desc.PageBase != offrampGvisorAliasPageBase(addr)
 	}
 	if !cache.admitLane(addr, generation, collision) {
-		return hemiGvisorHotAliasAccess{}, nil, false
+		return offrampGvisorHotAliasAccess{}, nil, false
 	}
 
-	_, alias, err := s.hemiGvisorResolveHotAlias(addr, length, access)
+	_, alias, err := s.offrampGvisorResolveHotAlias(addr, length, access)
 	if err != nil {
 		if _, unavailable := err.(platform.AddressSpaceIOUnavailable); unavailable {
 			cache.resetLaneAdmission(addr)
-			return hemiGvisorHotAliasAccess{}, nil, false
+			return offrampGvisorHotAliasAccess{}, nil, false
 		}
-		return hemiGvisorHotAliasAccess{}, err, true
+		return offrampGvisorHotAliasAccess{}, err, true
 	}
 	cache.resetLaneAdmission(addr)
 	return alias, nil, true
 }
 
-func (s *subprocess) hemiGvisorGetHotAliasForCopy(addr hostarch.Addr, length int, access uint32, maxBytes int) (hemiGvisorHotAliasAccess, error, bool) {
-	if length > maxBytes && length <= hemiGvisorHotAliasHitBytes {
-		if cache := s.hemiGvisorHotAlias.Load(); cache != nil {
+func (s *subprocess) offrampGvisorGetHotAliasForCopy(addr hostarch.Addr, length int, access uint32, maxBytes int) (offrampGvisorHotAliasAccess, error, bool) {
+	if length > maxBytes && length <= offrampGvisorHotAliasHitBytes {
+		if cache := s.offrampGvisorHotAlias.Load(); cache != nil {
 			if _, alias, hit := cache.load(addr, length, access); hit {
 				return alias, nil, true
 			}
 		}
-		return hemiGvisorHotAliasAccess{}, nil, false
+		return offrampGvisorHotAliasAccess{}, nil, false
 	}
-	return s.hemiGvisorGetHotAliasBounded(addr, length, access, maxBytes)
+	return s.offrampGvisorGetHotAliasBounded(addr, length, access, maxBytes)
 }
 
-// hemiGvisorGetHotAliasBounded is hemiGvisorGetHotAlias with a caller-specific
+// offrampGvisorGetHotAliasBounded is offrampGvisorGetHotAlias with a caller-specific
 // window: a request larger than maxBytes never resolves a lane of its own, so a
 // streaming copy cannot widen the alias window that the per-syscall path
 // established.
-func (s *subprocess) hemiGvisorGetHotAliasBounded(addr hostarch.Addr, length int, access uint32, maxBytes int) (hemiGvisorHotAliasAccess, error, bool) {
+func (s *subprocess) offrampGvisorGetHotAliasBounded(addr hostarch.Addr, length int, access uint32, maxBytes int) (offrampGvisorHotAliasAccess, error, bool) {
 	if length > maxBytes {
-		return hemiGvisorHotAliasAccess{}, nil, false
+		return offrampGvisorHotAliasAccess{}, nil, false
 	}
-	return s.hemiGvisorGetHotAlias(addr, length, access)
+	return s.offrampGvisorGetHotAlias(addr, length, access)
 }
 
-func hemiGvisorHotAliasStreamError(err error) error {
+func offrampGvisorHotAliasStreamError(err error) error {
 	if err == nil {
 		return nil
 	}
 	return &platform.AddressSpaceIOStreamError{Err: err}
 }
 
-func hemiGvisorSetupRingPool(deviceFD int32) *hemiGvisorRingPool {
-	lanes := make([]*hemiGvisorRingLane, 0, hemiGvisorRingLaneCount)
-	for range hemiGvisorRingLaneCount {
-		lane, err := hemiGvisorSetupRingLane(deviceFD)
+func offrampGvisorSetupRingPool(deviceFD int32) *offrampGvisorRingPool {
+	lanes := make([]*offrampGvisorRingLane, 0, offrampGvisorRingLaneCount)
+	for range offrampGvisorRingLaneCount {
+		lane, err := offrampGvisorSetupRingLane(deviceFD)
 		if err != nil {
 			for _, lane := range lanes {
 				_ = memutil.UnmapSlice(lane.mapping)
@@ -663,19 +663,19 @@ func hemiGvisorSetupRingPool(deviceFD int32) *hemiGvisorRingPool {
 		}
 		lanes = append(lanes, lane)
 	}
-	return newHemiGvisorRingPool(lanes)
+	return newOfframpGvisorRingPool(lanes)
 }
 
-func newHemiGvisorRingPool(lanes []*hemiGvisorRingLane) *hemiGvisorRingPool {
+func newOfframpGvisorRingPool(lanes []*offrampGvisorRingLane) *offrampGvisorRingPool {
 	if len(lanes) == 0 {
 		return nil
 	}
-	pool := &hemiGvisorRingPool{lanes: lanes}
+	pool := &offrampGvisorRingPool{lanes: lanes}
 	pool.wait = sync.NewCond(&pool.waitMu)
 	return pool
 }
 
-func hemiGvisorRingLaneStart(asFD int32, addr hostarch.Addr, count int) int {
+func offrampGvisorRingLaneStart(asFD int32, addr hostarch.Addr, count int) int {
 	key := uint64(uint32(asFD)) ^ uint64(addr>>6)
 	key ^= key >> 33
 	key *= 0xff51afd7ed558ccd
@@ -683,11 +683,11 @@ func hemiGvisorRingLaneStart(asFD int32, addr hostarch.Addr, count int) int {
 	return int(key % uint64(count))
 }
 
-func (p *hemiGvisorRingPool) tryAcquire(asFD int32, addr hostarch.Addr) *hemiGvisorRingLane {
+func (p *offrampGvisorRingPool) tryAcquire(asFD int32, addr hostarch.Addr) *offrampGvisorRingLane {
 	if p == nil || len(p.lanes) == 0 {
 		return nil
 	}
-	start := hemiGvisorRingLaneStart(asFD, addr, len(p.lanes))
+	start := offrampGvisorRingLaneStart(asFD, addr, len(p.lanes))
 	for i := range p.lanes {
 		lane := p.lanes[(start+i)%len(p.lanes)]
 		if lane.leased.CompareAndSwap(0, 1) {
@@ -697,7 +697,7 @@ func (p *hemiGvisorRingPool) tryAcquire(asFD int32, addr hostarch.Addr) *hemiGvi
 	return nil
 }
 
-func (p *hemiGvisorRingPool) acquire(asFD int32, addr hostarch.Addr) *hemiGvisorRingLane {
+func (p *offrampGvisorRingPool) acquire(asFD int32, addr hostarch.Addr) *offrampGvisorRingLane {
 	if lane := p.tryAcquire(asFD, addr); lane != nil {
 		return lane
 	}
@@ -714,7 +714,7 @@ func (p *hemiGvisorRingPool) acquire(asFD int32, addr hostarch.Addr) *hemiGvisor
 	}
 }
 
-func (p *hemiGvisorRingPool) release(lane *hemiGvisorRingLane) {
+func (p *offrampGvisorRingPool) release(lane *offrampGvisorRingLane) {
 	lane.leased.Store(0)
 	if p.waiters.Load() == 0 {
 		return
@@ -724,10 +724,10 @@ func (p *hemiGvisorRingPool) release(lane *hemiGvisorRingLane) {
 	p.waitMu.Unlock()
 }
 
-func hemiGvisorSetupRingLane(deviceFD int32) (*hemiGvisorRingLane, error) {
-	setup := linux.HemiUserspaceRingSetup{}
+func offrampGvisorSetupRingLane(deviceFD int32) (*offrampGvisorRingLane, error) {
+	setup := linux.OfframpUserspaceRingSetup{}
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(deviceFD), uintptr(linux.HEMI_USERSPACE_SETUP_RING),
+		unix.SYS_IOCTL, uintptr(deviceFD), uintptr(linux.OFFRAMP_USERSPACE_SETUP_RING),
 		uintptr(unsafe.Pointer(&setup)), 0, 0, 0)
 	if errno != 0 {
 		return nil, errno
@@ -735,73 +735,73 @@ func hemiGvisorSetupRingLane(deviceFD int32) (*hemiGvisorRingLane, error) {
 	if setup.RingID == 0 ||
 		setup.MmapOffset%uint64(hostarch.PageSize) != 0 ||
 		uint64(uintptr(setup.MmapOffset)) != setup.MmapOffset {
-		return nil, fmt.Errorf("invalid HEMI userspace ring setup: %+v", setup)
+		return nil, fmt.Errorf("invalid OFFRAMP userspace ring setup: %+v", setup)
 	}
 
 	mapping, err := memutil.MapSlice(
-		0, uintptr(hemiGvisorRingMapSize), unix.PROT_READ|unix.PROT_WRITE,
+		0, uintptr(offrampGvisorRingMapSize), unix.PROT_READ|unix.PROT_WRITE,
 		unix.MAP_SHARED, uintptr(uint32(deviceFD)), uintptr(setup.MmapOffset))
 	if err != nil {
 		return nil, err
 	}
-	return &hemiGvisorRingLane{ringID: setup.RingID, mapping: mapping}, nil
+	return &offrampGvisorRingLane{ringID: setup.RingID, mapping: mapping}, nil
 }
 
-func hemiGvisorRawRingEnter(asFD int32, enter *linux.HemiUserspaceRingEnter) unix.Errno {
+func offrampGvisorRawRingEnter(asFD int32, enter *linux.OfframpUserspaceRingEnter) unix.Errno {
 	return hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(asFD), uintptr(linux.HEMI_USERSPACE_ENTER_RING),
+		unix.SYS_IOCTL, uintptr(asFD), uintptr(linux.OFFRAMP_USERSPACE_ENTER_RING),
 		uintptr(unsafe.Pointer(enter)), 0, 0, 0)
 }
 
-func (l *hemiGvisorRingLane) descriptor(index int) *linux.HemiUserspaceRingDescriptor {
-	offset := hemiGvisorRingDescriptorOffset + index*hemiGvisorRingDescriptorSize
-	return (*linux.HemiUserspaceRingDescriptor)(unsafe.Pointer(&l.mapping[offset]))
+func (l *offrampGvisorRingLane) descriptor(index int) *linux.OfframpUserspaceRingDescriptor {
+	offset := offrampGvisorRingDescriptorOffset + index*offrampGvisorRingDescriptorSize
+	return (*linux.OfframpUserspaceRingDescriptor)(unsafe.Pointer(&l.mapping[offset]))
 }
 
-func (l *hemiGvisorRingLane) data(index, length int) []byte {
-	offset := hemiGvisorRingDataOffset + index*hemiGvisorRingDataStride
+func (l *offrampGvisorRingLane) data(index, length int) []byte {
+	offset := offrampGvisorRingDataOffset + index*offrampGvisorRingDataStride
 	return l.mapping[offset : offset+length]
 }
 
-func (l *hemiGvisorRingLane) transfer(asFD int32, addr hostarch.Addr, data []byte, op uint16, enterFn hemiGvisorRingEnterFunc) (int, error) {
+func (l *offrampGvisorRingLane) transfer(asFD int32, addr hostarch.Addr, data []byte, op uint16, enterFn offrampGvisorRingEnterFunc) (int, error) {
 	return l.transferData(asFD, addr, data, op, true, enterFn)
 }
 
 // transferInPlace transfers data already stored in, or to be consumed directly
 // from, the lane's shared data area. Keeping the platform bounce buffer as the
 // safemem Reader/Writer buffer avoids copying through a second Go slice.
-func (l *hemiGvisorRingLane) transferInPlace(asFD int32, addr hostarch.Addr, data []byte, op uint16, enterFn hemiGvisorRingEnterFunc) (int, error) {
+func (l *offrampGvisorRingLane) transferInPlace(asFD int32, addr hostarch.Addr, data []byte, op uint16, enterFn offrampGvisorRingEnterFunc) (int, error) {
 	if len(data) == 0 {
 		return 0, nil
 	}
-	if len(data) > hemiGvisorRingBatchBytes || &data[0] != &l.mapping[hemiGvisorRingDataOffset] {
-		return 0, fmt.Errorf("HEMI gVisor in-place ring transfer received a non-lane buffer")
+	if len(data) > offrampGvisorRingBatchBytes || &data[0] != &l.mapping[offrampGvisorRingDataOffset] {
+		return 0, fmt.Errorf("OFFRAMP gVisor in-place ring transfer received a non-lane buffer")
 	}
 	return l.transferData(asFD, addr, data, op, false, enterFn)
 }
 
-func (l *hemiGvisorRingLane) transferData(asFD int32, addr hostarch.Addr, data []byte, op uint16, bounce bool, enterFn hemiGvisorRingEnterFunc) (int, error) {
+func (l *offrampGvisorRingLane) transferData(asFD int32, addr hostarch.Addr, data []byte, op uint16, bounce bool, enterFn offrampGvisorRingEnterFunc) (int, error) {
 	var done int
 	for done < len(data) {
-		batchLen := min(len(data)-done, hemiGvisorRingBatchBytes)
-		count := (batchLen + hemiGvisorRingSlotBytes - 1) / hemiGvisorRingSlotBytes
+		batchLen := min(len(data)-done, offrampGvisorRingBatchBytes)
+		count := (batchLen + offrampGvisorRingSlotBytes - 1) / offrampGvisorRingSlotBytes
 		batchAddr := addr + hostarch.Addr(done)
 
 		var described int
 		for i := 0; i < count; i++ {
-			length := min(batchLen-described, hemiGvisorRingSlotBytes)
-			*l.descriptor(i) = linux.HemiUserspaceRingDescriptor{
+			length := min(batchLen-described, offrampGvisorRingSlotBytes)
+			*l.descriptor(i) = linux.OfframpUserspaceRingDescriptor{
 				Addr: uint64(batchAddr + hostarch.Addr(described)),
 				Len:  uint32(length),
 				Op:   op,
 			}
-			if bounce && op == linux.HEMI_USERSPACE_RING_OP_WRITE {
+			if bounce && op == linux.OFFRAMP_USERSPACE_RING_OP_WRITE {
 				copy(l.data(i, length), data[done+described:done+described+length])
 			}
 			described += length
 		}
 
-		enter := linux.HemiUserspaceRingEnter{
+		enter := linux.OfframpUserspaceRingEnter{
 			RingID: l.ringID,
 			Count:  uint32(count),
 		}
@@ -809,16 +809,16 @@ func (l *hemiGvisorRingLane) transferData(asFD int32, addr hostarch.Addr, data [
 			// The ENTER ABI guarantees that an ioctl error is returned before
 			// processing this batch, so callers may retry only its suffix via
 			// the legacy portal.
-			return done, &hemiGvisorRingEnterError{errno: errno}
+			return done, &offrampGvisorRingEnterError{errno: errno}
 		}
 
 		var completed int
 		for i := 0; i < count; i++ {
-			length := min(batchLen-completed, hemiGvisorRingSlotBytes)
+			length := min(batchLen-completed, offrampGvisorRingSlotBytes)
 			descriptor := l.descriptor(i)
 			expectedAddr := batchAddr + hostarch.Addr(completed)
-			n, err := hemiGvisorUserMemResult(expectedAddr, length, uint64(descriptor.Done), descriptor.Result)
-			if bounce && op == linux.HEMI_USERSPACE_RING_OP_READ && n != 0 {
+			n, err := offrampGvisorUserMemResult(expectedAddr, length, uint64(descriptor.Done), descriptor.Result)
+			if bounce && op == linux.OFFRAMP_USERSPACE_RING_OP_READ && n != 0 {
 				copy(data[done+completed:done+completed+n], l.data(i, n))
 			}
 			completed += n
@@ -831,89 +831,89 @@ func (l *hemiGvisorRingLane) transferData(asFD int32, addr hostarch.Addr, data [
 	return done, nil
 }
 
-func hemiGvisorUseRing(length int) bool {
-	return length >= hemiGvisorRingMinBytes
+func offrampGvisorUseRing(length int) bool {
+	return length >= offrampGvisorRingMinBytes
 }
 
 // tryRingTransfer falls back only when the transfer is too small or ring setup
 // is unavailable. An eligible transfer waits for a lane instead of spilling
 // into the contended scalar portal when all lanes are temporarily busy.
-func (d *hemiGvisorDeviceState) tryRingTransfer(asFD int32, addr hostarch.Addr, data []byte, op uint16) (int, error, bool) {
-	if d == nil || d.ringPool == nil || !hemiGvisorUseRing(len(data)) {
+func (d *offrampGvisorDeviceState) tryRingTransfer(asFD int32, addr hostarch.Addr, data []byte, op uint16) (int, error, bool) {
+	if d == nil || d.ringPool == nil || !offrampGvisorUseRing(len(data)) {
 		return 0, nil, false
 	}
 	lane := d.ringPool.acquire(asFD, addr)
-	n, err := lane.transfer(asFD, addr, data, op, hemiGvisorRawRingEnter)
+	n, err := lane.transfer(asFD, addr, data, op, offrampGvisorRawRingEnter)
 	d.ringPool.release(lane)
 	return n, err, true
 }
 
-// hemiGvisorPrepareAddressSpace accepts either a new subprocess or a cleared
-// subprocess whose Host mm still has its original HEMI binding.
-func (s *subprocess) hemiGvisorPrepareAddressSpace() error {
-	device := hemiGvisorCurrentDevice()
-	if s.hemiGvisorPoisoned {
-		return fmt.Errorf("HEMI gVisor subprocess is not reusable")
+// offrampGvisorPrepareAddressSpace accepts either a new subprocess or a cleared
+// subprocess whose Host mm still has its original OFFRAMP binding.
+func (s *subprocess) offrampGvisorPrepareAddressSpace() error {
+	device := offrampGvisorCurrentDevice()
+	if s.offrampGvisorPoisoned {
+		return fmt.Errorf("OFFRAMP gVisor subprocess is not reusable")
 	}
-	if device == nil && s.hemiGvisorASFD < 0 {
+	if device == nil && s.offrampGvisorASFD < 0 {
 		return nil
 	}
 	s.syscallThreadMu.Lock()
 	t := s.syscallThread
 	s.syscallThreadMu.Unlock()
 	if t == nil || t.thread == nil {
-		return fmt.Errorf("HEMI gVisor subprocess has no host thread")
+		return fmt.Errorf("OFFRAMP gVisor subprocess has no host thread")
 	}
-	if s.hemiGvisorASFD >= 0 &&
-		(s.hemiGvisorDevice != device || s.hemiGvisorTGID != int32(t.thread.tgid)) {
-		s.hemiGvisorPoisoned = true
-		return fmt.Errorf("HEMI gVisor cannot change a bound subprocess's identity")
+	if s.offrampGvisorASFD >= 0 &&
+		(s.offrampGvisorDevice != device || s.offrampGvisorTGID != int32(t.thread.tgid)) {
+		s.offrampGvisorPoisoned = true
+		return fmt.Errorf("OFFRAMP gVisor cannot change a bound subprocess's identity")
 	}
-	s.hemiGvisorDevice = device
-	s.hemiGvisorTGID = int32(t.thread.tgid)
+	s.offrampGvisorDevice = device
+	s.offrampGvisorTGID = int32(t.thread.tgid)
 	return nil
 }
 
 // InitializeAddressSpace implements platform.AddressSpaceInitializer.
 // A pooled subprocess is already initialized and was cleared before pooling.
 func (s *subprocess) InitializeAddressSpace() error {
-	device := s.hemiGvisorDevice
-	if device == nil || s.hemiGvisorASFD >= 0 {
+	device := s.offrampGvisorDevice
+	if device == nil || s.offrampGvisorASFD >= 0 {
 		return nil
 	}
-	if s.hemiGvisorTGID <= 0 {
-		return fmt.Errorf("HEMI gVisor init has invalid target %d", s.hemiGvisorTGID)
+	if s.offrampGvisorTGID <= 0 {
+		return fmt.Errorf("OFFRAMP gVisor init has invalid target %d", s.offrampGvisorTGID)
 	}
-	req := linux.HemiUserspaceInitMM{
-		TargetTGID: s.hemiGvisorTGID, TargetDeviceFD: device.fd,
+	req := linux.OfframpUserspaceInitMM{
+		TargetTGID: s.offrampGvisorTGID, TargetDeviceFD: device.fd,
 	}
 	// Even failed construction may leave the sealed native reservation.
-	s.hemiGvisorReserved = true
+	s.offrampGvisorReserved = true
 	asFD, errno := hostsyscall.RawSyscall6(
-		unix.SYS_IOCTL, uintptr(device.fd), uintptr(linux.HEMI_USERSPACE_INIT_MM),
+		unix.SYS_IOCTL, uintptr(device.fd), uintptr(linux.OFFRAMP_USERSPACE_INIT_MM),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	if errno != 0 {
-		return fmt.Errorf("HEMI gVisor init mm ioctl for tgid %d: %w", s.hemiGvisorTGID, errno)
+		return fmt.Errorf("OFFRAMP gVisor init mm ioctl for tgid %d: %w", s.offrampGvisorTGID, errno)
 	}
-	s.hemiGvisorASFD = int32(asFD)
+	s.offrampGvisorASFD = int32(asFD)
 	return nil
 }
 
-// hemiGvisorClearMM resets mappings and brk without destroying the binding or
+// offrampGvisorClearMM resets mappings and brk without destroying the binding or
 // alias cache. The caller has quiesced the old application's AddressSpaceIO.
-func (s *subprocess) hemiGvisorClearMM() error {
-	if s.hemiGvisorASFD < 0 {
+func (s *subprocess) offrampGvisorClearMM() error {
+	if s.offrampGvisorASFD < 0 {
 		return nil
 	}
-	device := s.hemiGvisorDevice
+	device := s.offrampGvisorDevice
 	if device == nil {
-		return fmt.Errorf("HEMI gVisor AS FD %d has no control device", s.hemiGvisorASFD)
+		return fmt.Errorf("OFFRAMP gVisor AS FD %d has no control device", s.offrampGvisorASFD)
 	}
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_CLEAR_MM),
+		unix.SYS_IOCTL, uintptr(s.offrampGvisorASFD), uintptr(linux.OFFRAMP_USERSPACE_CLEAR_MM),
 		0, 0, 0, 0)
 	if errno != 0 {
-		return fmt.Errorf("HEMI gVisor clear mm ioctl for AS FD %d: %w", s.hemiGvisorASFD, errno)
+		return fmt.Errorf("OFFRAMP gVisor clear mm ioctl for AS FD %d: %w", s.offrampGvisorASFD, errno)
 	}
 	device.notifyReleaseDrain()
 	return nil
@@ -921,21 +921,21 @@ func (s *subprocess) hemiGvisorClearMM() error {
 
 // The mapping is kept across CLEAR; only a dead or unusable subprocess drops it.
 // Native mm exit performs final Host-side VMAR/root destruction.
-func (s *subprocess) hemiGvisorDropAliasWindow() {
-	cache := s.hemiGvisorHotAlias.Swap(nil)
+func (s *subprocess) offrampGvisorDropAliasWindow() {
+	cache := s.offrampGvisorHotAlias.Swap(nil)
 	if cache != nil && len(cache.mapping) != 0 {
 		if err := memutil.UnmapSlice(cache.mapping); err != nil {
-			log.Debugf("HEMI hot alias unmap for AS FD %d: %v", s.hemiGvisorASFD, err)
+			log.Debugf("OFFRAMP hot alias unmap for AS FD %d: %v", s.offrampGvisorASFD, err)
 		}
 	}
 }
 
 // The caller has quiesced AddressSpaceIO and will not reuse this subprocess.
-func (s *subprocess) hemiGvisorCloseAS() {
-	s.hemiGvisorDropAliasWindow()
-	if s.hemiGvisorASFD >= 0 {
-		unix.Close(int(s.hemiGvisorASFD))
-		s.hemiGvisorASFD = -1
+func (s *subprocess) offrampGvisorCloseAS() {
+	s.offrampGvisorDropAliasWindow()
+	if s.offrampGvisorASFD >= 0 {
+		unix.Close(int(s.offrampGvisorASFD))
+		s.offrampGvisorASFD = -1
 	}
 }
 
@@ -944,37 +944,37 @@ func (s *subprocess) hemiGvisorCloseAS() {
 func (s *subprocess) ForkAddressSpaceFrom(source platform.AddressSpace) error {
 	parent, ok := source.(*subprocess)
 	if !ok {
-		return fmt.Errorf("HEMI gVisor fork source has type %T", source)
+		return fmt.Errorf("OFFRAMP gVisor fork source has type %T", source)
 	}
-	if parent.hemiGvisorDevice == nil && s.hemiGvisorDevice == nil {
+	if parent.offrampGvisorDevice == nil && s.offrampGvisorDevice == nil {
 		return nil
 	}
-	if parent.hemiGvisorDevice == nil || parent.hemiGvisorDevice != s.hemiGvisorDevice {
-		return fmt.Errorf("HEMI gVisor fork uses different parent and child devices")
+	if parent.offrampGvisorDevice == nil || parent.offrampGvisorDevice != s.offrampGvisorDevice {
+		return fmt.Errorf("OFFRAMP gVisor fork uses different parent and child devices")
 	}
-	if !parent.hemiGvisorActive() {
-		return fmt.Errorf("HEMI gVisor fork source is not initialized")
+	if !parent.offrampGvisorActive() {
+		return fmt.Errorf("OFFRAMP gVisor fork source is not initialized")
 	}
 	if err := s.InitializeAddressSpace(); err != nil {
 		return err
 	}
-	req := linux.HemiUserspaceForkIntoMM{
-		ParentFD: parent.hemiGvisorASFD,
+	req := linux.OfframpUserspaceForkIntoMM{
+		ParentFD: parent.offrampGvisorASFD,
 	}
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_FORK_INTO_MM),
+		unix.SYS_IOCTL, uintptr(s.offrampGvisorASFD), uintptr(linux.OFFRAMP_USERSPACE_FORK_INTO_MM),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	// Preserve the typed errno for syscall extraction, including real failures.
 	return linuxerr.ErrorFromUnix(errno)
 }
 
-// hemiGvisorKeepSyscallUnpatched reports whether sysno must continue entering
-// the host kernel so that the HEMI direct hook can observe it. All other
+// offrampGvisorKeepSyscallUnpatched reports whether sysno must continue entering
+// the host kernel so that the OFFRAMP direct hook can observe it. All other
 // syscalls retain usertrap patching. usertrap only patches call sites with an
 // immediate syscall number, so a patched non-memory call site can't later issue
 // one of the memory syscalls below.
-func (s *subprocess) hemiGvisorKeepSyscallUnpatched(sysno uintptr) bool {
-	if !s.hemiGvisorActive() {
+func (s *subprocess) offrampGvisorKeepSyscallUnpatched(sysno uintptr) bool {
+	if !s.offrampGvisorActive() {
 		return false
 	}
 	switch sysno {
@@ -985,11 +985,11 @@ func (s *subprocess) hemiGvisorKeepSyscallUnpatched(sysno uintptr) bool {
 	}
 }
 
-// hemiGvisorNativeUnmapRanges removes the reserved interval from native
+// offrampGvisorNativeUnmapRanges removes the reserved interval from native
 // unmapping. Without a reservation, retain the ordinary systrap path.
-func hemiGvisorNativeUnmapRanges(ar hostarch.AddrRange, reserved bool) [2]hostarch.AddrRange {
-	start := hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
-	end := hostarch.Addr(linux.HEMI_USERSPACE_VMAR_END)
+func offrampGvisorNativeUnmapRanges(ar hostarch.AddrRange, reserved bool) [2]hostarch.AddrRange {
+	start := hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
+	end := hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_END)
 	if !reserved || ar.End <= start || ar.Start >= end {
 		return [2]hostarch.AddrRange{ar}
 	}
@@ -1003,59 +1003,59 @@ func hemiGvisorNativeUnmapRanges(ar hostarch.AddrRange, reserved bool) [2]hostar
 	return ranges
 }
 
-func (s *subprocess) hemiGvisorActive() bool {
-	return s.hemiGvisorTGID > 0 && s.hemiGvisorASFD >= 0
+func (s *subprocess) offrampGvisorActive() bool {
+	return s.offrampGvisorTGID > 0 && s.offrampGvisorASFD >= 0
 }
 
-func hemiGvisorContainsUserMem(addr hostarch.Addr, length uint64) bool {
+func offrampGvisorContainsUserMem(addr hostarch.Addr, length uint64) bool {
 	if length == 0 {
 		return true
 	}
 	start := uint64(addr)
 	end := start + length
-	return start >= linux.HEMI_USERSPACE_VMAR_START &&
-		end >= start && end <= linux.HEMI_USERSPACE_VMAR_END
+	return start >= linux.OFFRAMP_USERSPACE_VMAR_START &&
+		end >= start && end <= linux.OFFRAMP_USERSPACE_VMAR_END
 }
 
-func (s *subprocess) hemiGvisorUserMem(addr hostarch.Addr, data []byte, access uint32) (int, error) {
+func (s *subprocess) offrampGvisorUserMem(addr hostarch.Addr, data []byte, access uint32) (int, error) {
 	if len(data) == 0 {
 		return 0, nil
 	}
-	if !hemiGvisorContainsUserMem(addr, uint64(len(data))) {
+	if !offrampGvisorContainsUserMem(addr, uint64(len(data))) {
 		return 0, platform.AddressSpaceIOUnavailable{}
 	}
-	device := s.hemiGvisorDevice
-	if device == nil || !s.hemiGvisorActive() {
+	device := s.offrampGvisorDevice
+	if device == nil || !s.offrampGvisorActive() {
 		return 0, platform.AddressSpaceIOUnavailable{}
 	}
 
-	req := linux.HemiUserspaceAccess{
+	req := linux.OfframpUserspaceAccess{
 		Addr:    uint64(addr),
 		UserBuf: uint64(uintptr(unsafe.Pointer(&data[0]))),
 		Len:     uint64(len(data)),
 		Access:  access,
 	}
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_ACCESS),
+		unix.SYS_IOCTL, uintptr(s.offrampGvisorASFD), uintptr(linux.OFFRAMP_USERSPACE_ACCESS),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	runtime.KeepAlive(data)
 	if errno != 0 {
 		if errno == unix.EFAULT {
 			return 0, platform.SegmentationFault{Addr: addr}
 		}
-		return 0, fmt.Errorf("HEMI gVisor user memory ioctl: %w", errno)
+		return 0, fmt.Errorf("OFFRAMP gVisor user memory ioctl: %w", errno)
 	}
-	return hemiGvisorUserMemResult(addr, len(data), req.Done, req.Result)
+	return offrampGvisorUserMemResult(addr, len(data), req.Done, req.Result)
 }
 
-func hemiGvisorUserMemResult(addr hostarch.Addr, length int, doneBytes uint64, result int32) (int, error) {
+func offrampGvisorUserMemResult(addr hostarch.Addr, length int, doneBytes uint64, result int32) (int, error) {
 	if doneBytes > uint64(length) {
-		return 0, fmt.Errorf("HEMI gVisor user memory ioctl returned invalid progress %d/%d", doneBytes, length)
+		return 0, fmt.Errorf("OFFRAMP gVisor user memory ioctl returned invalid progress %d/%d", doneBytes, length)
 	}
 	done := int(doneBytes)
 	if result == 0 {
 		if done != length {
-			return done, fmt.Errorf("HEMI gVisor user memory ioctl completed only %d/%d bytes", done, length)
+			return done, fmt.Errorf("OFFRAMP gVisor user memory ioctl completed only %d/%d bytes", done, length)
 		}
 		return done, nil
 	}
@@ -1066,24 +1066,24 @@ func hemiGvisorUserMemResult(addr hostarch.Addr, length int, doneBytes uint64, r
 	if resultErrno == unix.EAGAIN {
 		return done, platform.AddressSpaceFileFault{Addr: addr + hostarch.Addr(done)}
 	}
-	return done, fmt.Errorf("HEMI gVisor user memory access: %w", resultErrno)
+	return done, fmt.Errorf("OFFRAMP gVisor user memory access: %w", resultErrno)
 }
 
-// AddressSpaceIOAllSizes reports that HEMI owns the authoritative user page
+// AddressSpaceIOAllSizes reports that OFFRAMP owns the authoritative user page
 // tables, so Sentry internal mappings must not be selected based on size.
 func (s *subprocess) AddressSpaceIOAllSizes() bool {
-	return s.hemiGvisorActive()
+	return s.offrampGvisorActive()
 }
 
-// AddressSpaceIOApplicablePrefix partitions ar at HEMI's authoritative
+// AddressSpaceIOApplicablePrefix partitions ar at OFFRAMP's authoritative
 // user-memory boundaries. This lets MemoryManager use internal mappings for
-// ordinary Sentry VMAs without sending a mixed range through the HEMI portal.
+// ordinary Sentry VMAs without sending a mixed range through the OFFRAMP portal.
 func (s *subprocess) AddressSpaceIOApplicablePrefix(ar hostarch.AddrRange) (hostarch.Addr, bool) {
-	if !s.hemiGvisorActive() {
+	if !s.offrampGvisorActive() {
 		return ar.Length(), false
 	}
-	start := hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START)
-	end := hostarch.Addr(linux.HEMI_USERSPACE_VMAR_END)
+	start := hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
+	end := hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_END)
 	if ar.Start < start {
 		return min(ar.End, start) - ar.Start, false
 	}
@@ -1093,26 +1093,26 @@ func (s *subprocess) AddressSpaceIOApplicablePrefix(ar hostarch.AddrRange) (host
 	return ar.Length(), false
 }
 
-// AddressSpaceIOReadIgnoresPermissions reports that HEMI CopyIn reads through
-// HEMI's authoritative page tables and can service instruction-emulation reads.
+// AddressSpaceIOReadIgnoresPermissions reports that OFFRAMP CopyIn reads through
+// OFFRAMP's authoritative page tables and can service instruction-emulation reads.
 func (s *subprocess) AddressSpaceIOReadIgnoresPermissions() bool {
-	return s.hemiGvisorActive()
+	return s.offrampGvisorActive()
 }
 
 // AddressSpaceIOBatchSize returns one full ring batch only when this address
 // space has a usable ring. Legacy AddressSpaceIO retains MemoryManager's
 // smaller default buffer.
 func (s *subprocess) AddressSpaceIOBatchSize() int {
-	if s.hemiGvisorActive() && s.hemiGvisorDevice != nil && s.hemiGvisorDevice.ringPool != nil {
-		return hemiGvisorRingBatchBytes
+	if s.offrampGvisorActive() && s.offrampGvisorDevice != nil && s.offrampGvisorDevice.ringPool != nil {
+		return offrampGvisorRingBatchBytes
 	}
 	return 0
 }
 
-func hemiGvisorContainsUserMemSeq(ars hostarch.AddrRangeSeq) bool {
+func offrampGvisorContainsUserMemSeq(ars hostarch.AddrRangeSeq) bool {
 	for !ars.IsEmpty() {
 		ar := ars.Head()
-		if !hemiGvisorContainsUserMem(ar.Start, uint64(ar.Length())) {
+		if !offrampGvisorContainsUserMem(ar.Start, uint64(ar.Length())) {
 			return false
 		}
 		ars = ars.Tail()
@@ -1120,16 +1120,16 @@ func hemiGvisorContainsUserMemSeq(ars hostarch.AddrRangeSeq) bool {
 	return true
 }
 
-// hemiGvisorAcquireRingLane waits for a reusable shared bounce buffer without
+// offrampGvisorAcquireRingLane waits for a reusable shared bounce buffer without
 // invoking the stream. AddressSpaceIOUnavailable is returned only before the
 // stream is consumed, when the range or device cannot use the ring at all.
-func (s *subprocess) hemiGvisorAcquireRingLane(ars hostarch.AddrRangeSeq) (*hemiGvisorDeviceState, *hemiGvisorRingLane, int32, error) {
-	if !hemiGvisorContainsUserMemSeq(ars) {
+func (s *subprocess) offrampGvisorAcquireRingLane(ars hostarch.AddrRangeSeq) (*offrampGvisorDeviceState, *offrampGvisorRingLane, int32, error) {
+	if !offrampGvisorContainsUserMemSeq(ars) {
 		return nil, nil, 0, platform.AddressSpaceIOUnavailable{}
 	}
 
-	device := s.hemiGvisorDevice
-	if device == nil || device.ringPool == nil || !s.hemiGvisorActive() {
+	device := s.offrampGvisorDevice
+	if device == nil || device.ringPool == nil || !s.offrampGvisorActive() {
 		return nil, nil, 0, platform.AddressSpaceIOUnavailable{}
 	}
 	addr := hostarch.Addr(0)
@@ -1139,11 +1139,11 @@ func (s *subprocess) hemiGvisorAcquireRingLane(ars hostarch.AddrRangeSeq) (*hemi
 			break
 		}
 	}
-	lane := device.ringPool.acquire(s.hemiGvisorASFD, addr)
-	return device, lane, s.hemiGvisorASFD, nil
+	lane := device.ringPool.acquire(s.offrampGvisorASFD, addr)
+	return device, lane, s.offrampGvisorASFD, nil
 }
 
-func hemiGvisorTransferRingInPlace(lane *hemiGvisorRingLane, asFD int32, addr hostarch.Addr, data []byte, op uint16, enterFn hemiGvisorRingEnterFunc) (int, error) {
+func offrampGvisorTransferRingInPlace(lane *offrampGvisorRingLane, asFD int32, addr hostarch.Addr, data []byte, op uint16, enterFn offrampGvisorRingEnterFunc) (int, error) {
 	n, err := lane.transferInPlace(asFD, addr, data, op, enterFn)
 	if err != nil {
 		return n, &platform.AddressSpaceIOStreamError{Err: err}
@@ -1151,7 +1151,7 @@ func hemiGvisorTransferRingInPlace(lane *hemiGvisorRingLane, asFD int32, addr ho
 	return n, nil
 }
 
-func hemiGvisorFileFaultAddr(err error) (hostarch.Addr, bool) {
+func offrampGvisorFileFaultAddr(err error) (hostarch.Addr, bool) {
 	if streamErr, ok := err.(*platform.AddressSpaceIOStreamError); ok {
 		err = streamErr.Err
 	}
@@ -1161,39 +1161,39 @@ func hemiGvisorFileFaultAddr(err error) (hostarch.Addr, bool) {
 
 // CopyOutFromIter implements platform.AddressSpaceIOIter.CopyOutFromIter. The
 // Reader fills the ring lane directly; ENTER_RING then copies from that same
-// shared buffer into HEMI-managed application memory.
+// shared buffer into OFFRAMP-managed application memory.
 func (s *subprocess) CopyOutFromIter(ars hostarch.AddrRangeSeq, src safemem.Reader, handleFault platform.AddressSpaceIOFaultHandler) (int64, error) {
-	return s.copyOutFromIter(ars, src, handleFault, hemiGvisorRawRingEnter)
+	return s.copyOutFromIter(ars, src, handleFault, offrampGvisorRawRingEnter)
 }
 
 // TryCopyOutFrom implements platform.AddressSpaceIODirect. Alias readers span
 // the callback, which sees application memory directly instead of a Go buffer.
 func (s *subprocess) TryCopyOutFrom(ars hostarch.AddrRangeSeq, src safemem.Reader) (int64, error, bool) {
-	return s.hemiGvisorTryHotAliasIOVec(ars, linux.HEMI_USERSPACE_ACCESS_WRITE,
-		hemiGvisorHotAliasMaxBytes, src.ReadToBlocks)
+	return s.offrampGvisorTryHotAliasIOVec(ars, linux.OFFRAMP_USERSPACE_ACCESS_WRITE,
+		offrampGvisorHotAliasMaxBytes, src.ReadToBlocks)
 }
 
 // TryCopyInTo implements platform.AddressSpaceIODirect.
 func (s *subprocess) TryCopyInTo(ars hostarch.AddrRangeSeq, dst safemem.Writer) (int64, error, bool) {
-	return s.hemiGvisorTryHotAliasIOVec(ars, linux.HEMI_USERSPACE_ACCESS_READ,
-		hemiGvisorHotAliasMaxBytes, dst.WriteFromBlocks)
+	return s.offrampGvisorTryHotAliasIOVec(ars, linux.OFFRAMP_USERSPACE_ACCESS_READ,
+		offrampGvisorHotAliasMaxBytes, dst.WriteFromBlocks)
 }
 
 // Vectored hits use one I/O operation, as native internal mappings do.
 // Admission is attempted only AFTER releasing the acquired prefix: resolving a
 // missing lane while holding another reader could block on that reader's COW
 // revocation. A miss consumes no stream data and retains the ring path.
-func (s *subprocess) hemiGvisorTryHotAliasIOVec(ars hostarch.AddrRangeSeq, access uint32, maxBytes int, io func(safemem.BlockSeq) (uint64, error)) (int64, error, bool) {
+func (s *subprocess) offrampGvisorTryHotAliasIOVec(ars hostarch.AddrRangeSeq, access uint32, maxBytes int, io func(safemem.BlockSeq) (uint64, error)) (int64, error, bool) {
 	const maxRanges = 8
 	if ars.NumRanges() > maxRanges || ars.NumBytes() <= 0 ||
-		ars.NumBytes() > int64(hemiGvisorHotAliasHitBytes) {
+		ars.NumBytes() > int64(offrampGvisorHotAliasHitBytes) {
 		return 0, nil, false
 	}
 	// Most socket I/O has one range. Avoid allocating a vector of blocks on
 	// this path; a BlockSeqOf is a value and borrows the alias without a slice.
 	if ars.NumRanges() == 1 {
 		ar := ars.Head()
-		alias, err, ok := s.hemiGvisorGetHotAliasForCopy(ar.Start, int(ar.Length()), access, maxBytes)
+		alias, err, ok := s.offrampGvisorGetHotAliasForCopy(ar.Start, int(ar.Length()), access, maxBytes)
 		if !ok || err != nil {
 			return 0, nil, false
 		}
@@ -1205,8 +1205,8 @@ func (s *subprocess) hemiGvisorTryHotAliasIOVec(ars hostarch.AddrRangeSeq, acces
 		}
 		return int64(n), err, true
 	}
-	cache := s.hemiGvisorHotAlias.Load()
-	var aliases [maxRanges]hemiGvisorHotAliasAccess
+	cache := s.offrampGvisorHotAlias.Load()
+	var aliases [maxRanges]offrampGvisorHotAliasAccess
 	var blocks [maxRanges]safemem.Block
 	count := 0
 	release := func() {
@@ -1219,14 +1219,14 @@ func (s *subprocess) hemiGvisorTryHotAliasIOVec(ars hostarch.AddrRangeSeq, acces
 		if ar.Length() == 0 {
 			continue
 		}
-		var alias hemiGvisorHotAliasAccess
+		var alias offrampGvisorHotAliasAccess
 		var hit bool
 		if cache != nil {
 			_, alias, hit = cache.load(ar.Start, int(ar.Length()), access)
 		}
 		if !hit {
 			release()
-			if admitted, err, ok := s.hemiGvisorGetHotAliasBounded(
+			if admitted, err, ok := s.offrampGvisorGetHotAliasBounded(
 				ar.Start, int(ar.Length()), access, maxBytes); ok && err == nil {
 				admitted.release()
 			}
@@ -1246,28 +1246,28 @@ func (s *subprocess) hemiGvisorTryHotAliasIOVec(ars hostarch.AddrRangeSeq, acces
 	return int64(n), err, true
 }
 
-func (s *subprocess) hemiGvisorTryHotAliasCopyOutFromIter(ars hostarch.AddrRangeSeq, src safemem.Reader, handleFault platform.AddressSpaceIOFaultHandler) (int64, error, bool) {
+func (s *subprocess) offrampGvisorTryHotAliasCopyOutFromIter(ars hostarch.AddrRangeSeq, src safemem.Reader, handleFault platform.AddressSpaceIOFaultHandler) (int64, error, bool) {
 	if ars.NumRanges() != 1 {
-		return s.hemiGvisorTryHotAliasIOVec(ars, linux.HEMI_USERSPACE_ACCESS_WRITE,
-			hemiGvisorStreamHotAliasMaxBytes, src.ReadToBlocks)
+		return s.offrampGvisorTryHotAliasIOVec(ars, linux.OFFRAMP_USERSPACE_ACCESS_WRITE,
+			offrampGvisorStreamHotAliasMaxBytes, src.ReadToBlocks)
 	}
 	if ars.NumBytes() <= 0 ||
-		ars.NumBytes() > int64(hemiGvisorHotAliasHitBytes) {
+		ars.NumBytes() > int64(offrampGvisorHotAliasHitBytes) {
 		return 0, nil, false
 	}
 	ar := ars.Head()
 	for attempt := 0; attempt < 2; attempt++ {
-		alias, err, ok := s.hemiGvisorGetHotAliasForCopy(
-			ar.Start, int(ar.Length()), linux.HEMI_USERSPACE_ACCESS_WRITE,
-			hemiGvisorStreamHotAliasMaxBytes)
-		if faultAddr, fault := hemiGvisorFileFaultAddr(err); fault && handleFault != nil {
+		alias, err, ok := s.offrampGvisorGetHotAliasForCopy(
+			ar.Start, int(ar.Length()), linux.OFFRAMP_USERSPACE_ACCESS_WRITE,
+			offrampGvisorStreamHotAliasMaxBytes)
+		if faultAddr, fault := offrampGvisorFileFaultAddr(err); fault && handleFault != nil {
 			if err := handleFault(faultAddr, hostarch.Write); err != nil {
-				return 0, hemiGvisorHotAliasStreamError(err), true
+				return 0, offrampGvisorHotAliasStreamError(err), true
 			}
 			continue
 		}
 		if !ok || err != nil {
-			return 0, hemiGvisorHotAliasStreamError(err), ok
+			return 0, offrampGvisorHotAliasStreamError(err), ok
 		}
 		blocks := unsafe.Slice((*byte)(alias.ptr), int(ar.Length()))
 		n, srcErr := src.ReadToBlocks(safemem.BlockSeqOf(
@@ -1281,21 +1281,21 @@ func (s *subprocess) hemiGvisorTryHotAliasCopyOutFromIter(ars hostarch.AddrRange
 		}
 		return int64(n), srcErr, true
 	}
-	return 0, hemiGvisorHotAliasStreamError(
+	return 0, offrampGvisorHotAliasStreamError(
 		platform.SegmentationFault{Addr: ar.Start}), true
 }
 
-func (s *subprocess) copyOutFromIter(ars hostarch.AddrRangeSeq, src safemem.Reader, handleFault platform.AddressSpaceIOFaultHandler, enterFn hemiGvisorRingEnterFunc) (int64, error) {
-	if n, err, ok := s.hemiGvisorTryHotAliasCopyOutFromIter(ars, src, handleFault); ok {
+func (s *subprocess) copyOutFromIter(ars hostarch.AddrRangeSeq, src safemem.Reader, handleFault platform.AddressSpaceIOFaultHandler, enterFn offrampGvisorRingEnterFunc) (int64, error) {
+	if n, err, ok := s.offrampGvisorTryHotAliasCopyOutFromIter(ars, src, handleFault); ok {
 		return n, err
 	}
-	device, lane, asFD, err := s.hemiGvisorAcquireRingLane(ars)
+	device, lane, asFD, err := s.offrampGvisorAcquireRingLane(ars)
 	if err != nil {
 		return 0, err
 	}
 	defer device.ringPool.release(lane)
 
-	buf := lane.mapping[hemiGvisorRingDataOffset : hemiGvisorRingDataOffset+hemiGvisorRingBatchBytes]
+	buf := lane.mapping[offrampGvisorRingDataOffset : offrampGvisorRingDataOffset+offrampGvisorRingBatchBytes]
 	var done int64
 	for !ars.IsEmpty() {
 		ar := ars.Head()
@@ -1312,9 +1312,9 @@ func (s *subprocess) copyOutFromIter(ars hostarch.AddrRangeSeq, src safemem.Read
 		if n != 0 {
 			pending := n
 			for pending != 0 {
-				progress, targetErr := hemiGvisorTransferRingInPlace(
+				progress, targetErr := offrampGvisorTransferRingInPlace(
 					lane, asFD, ar.Start+hostarch.Addr(n-pending), buf[:pending],
-					linux.HEMI_USERSPACE_RING_OP_WRITE, enterFn)
+					linux.OFFRAMP_USERSPACE_RING_OP_WRITE, enterFn)
 				pending -= progress
 				done += int64(progress)
 				ars = ars.DropFirst(progress)
@@ -1327,7 +1327,7 @@ func (s *subprocess) copyOutFromIter(ars hostarch.AddrRangeSeq, src safemem.Read
 				if targetErr == nil {
 					continue
 				}
-				if faultAddr, ok := hemiGvisorFileFaultAddr(targetErr); ok && handleFault != nil {
+				if faultAddr, ok := offrampGvisorFileFaultAddr(targetErr); ok && handleFault != nil {
 					if err := handleFault(faultAddr, hostarch.Write); err != nil {
 						return done, err
 					}
@@ -1347,34 +1347,34 @@ func (s *subprocess) copyOutFromIter(ars hostarch.AddrRangeSeq, src safemem.Read
 }
 
 // CopyInToIter implements platform.AddressSpaceIOIter.CopyInToIter. The ring
-// lane receives HEMI-managed application memory and is passed directly to the
+// lane receives OFFRAMP-managed application memory and is passed directly to the
 // Writer without an intermediate MemoryManager buffer.
 func (s *subprocess) CopyInToIter(ars hostarch.AddrRangeSeq, dst safemem.Writer, handleFault platform.AddressSpaceIOFaultHandler) (int64, error) {
-	return s.copyInToIter(ars, dst, handleFault, hemiGvisorRawRingEnter)
+	return s.copyInToIter(ars, dst, handleFault, offrampGvisorRawRingEnter)
 }
 
-func (s *subprocess) hemiGvisorTryHotAliasCopyInToIter(ars hostarch.AddrRangeSeq, dst safemem.Writer, handleFault platform.AddressSpaceIOFaultHandler) (int64, error, bool) {
+func (s *subprocess) offrampGvisorTryHotAliasCopyInToIter(ars hostarch.AddrRangeSeq, dst safemem.Writer, handleFault platform.AddressSpaceIOFaultHandler) (int64, error, bool) {
 	if ars.NumRanges() != 1 {
-		return s.hemiGvisorTryHotAliasIOVec(ars, linux.HEMI_USERSPACE_ACCESS_READ,
-			hemiGvisorStreamHotAliasMaxBytes, dst.WriteFromBlocks)
+		return s.offrampGvisorTryHotAliasIOVec(ars, linux.OFFRAMP_USERSPACE_ACCESS_READ,
+			offrampGvisorStreamHotAliasMaxBytes, dst.WriteFromBlocks)
 	}
 	if ars.NumBytes() <= 0 ||
-		ars.NumBytes() > int64(hemiGvisorHotAliasHitBytes) {
+		ars.NumBytes() > int64(offrampGvisorHotAliasHitBytes) {
 		return 0, nil, false
 	}
 	ar := ars.Head()
 	for attempt := 0; attempt < 2; attempt++ {
-		alias, err, ok := s.hemiGvisorGetHotAliasForCopy(
-			ar.Start, int(ar.Length()), linux.HEMI_USERSPACE_ACCESS_READ,
-			hemiGvisorStreamHotAliasMaxBytes)
-		if faultAddr, fault := hemiGvisorFileFaultAddr(err); fault && handleFault != nil {
+		alias, err, ok := s.offrampGvisorGetHotAliasForCopy(
+			ar.Start, int(ar.Length()), linux.OFFRAMP_USERSPACE_ACCESS_READ,
+			offrampGvisorStreamHotAliasMaxBytes)
+		if faultAddr, fault := offrampGvisorFileFaultAddr(err); fault && handleFault != nil {
 			if err := handleFault(faultAddr, hostarch.Read); err != nil {
-				return 0, hemiGvisorHotAliasStreamError(err), true
+				return 0, offrampGvisorHotAliasStreamError(err), true
 			}
 			continue
 		}
 		if !ok || err != nil {
-			return 0, hemiGvisorHotAliasStreamError(err), ok
+			return 0, offrampGvisorHotAliasStreamError(err), ok
 		}
 		blocks := unsafe.Slice((*byte)(alias.ptr), int(ar.Length()))
 		written, dstErr := dst.WriteFromBlocks(safemem.BlockSeqOf(
@@ -1388,21 +1388,21 @@ func (s *subprocess) hemiGvisorTryHotAliasCopyInToIter(ars hostarch.AddrRangeSeq
 		}
 		return int64(written), dstErr, true
 	}
-	return 0, hemiGvisorHotAliasStreamError(
+	return 0, offrampGvisorHotAliasStreamError(
 		platform.SegmentationFault{Addr: ar.Start}), true
 }
 
-func (s *subprocess) copyInToIter(ars hostarch.AddrRangeSeq, dst safemem.Writer, handleFault platform.AddressSpaceIOFaultHandler, enterFn hemiGvisorRingEnterFunc) (int64, error) {
-	if n, err, ok := s.hemiGvisorTryHotAliasCopyInToIter(ars, dst, handleFault); ok {
+func (s *subprocess) copyInToIter(ars hostarch.AddrRangeSeq, dst safemem.Writer, handleFault platform.AddressSpaceIOFaultHandler, enterFn offrampGvisorRingEnterFunc) (int64, error) {
+	if n, err, ok := s.offrampGvisorTryHotAliasCopyInToIter(ars, dst, handleFault); ok {
 		return n, err
 	}
-	device, lane, asFD, err := s.hemiGvisorAcquireRingLane(ars)
+	device, lane, asFD, err := s.offrampGvisorAcquireRingLane(ars)
 	if err != nil {
 		return 0, err
 	}
 	defer device.ringPool.release(lane)
 
-	buf := lane.mapping[hemiGvisorRingDataOffset : hemiGvisorRingDataOffset+hemiGvisorRingBatchBytes]
+	buf := lane.mapping[offrampGvisorRingDataOffset : offrampGvisorRingDataOffset+offrampGvisorRingBatchBytes]
 	var done int64
 	for !ars.IsEmpty() {
 		ar := ars.Head()
@@ -1411,17 +1411,17 @@ func (s *subprocess) copyInToIter(ars hostarch.AddrRangeSeq, dst safemem.Writer,
 			continue
 		}
 		want := min(int(ar.Length()), len(buf))
-		copied, targetErr := hemiGvisorTransferRingInPlace(
-			lane, asFD, ar.Start, buf[:want], linux.HEMI_USERSPACE_RING_OP_READ, enterFn)
+		copied, targetErr := offrampGvisorTransferRingInPlace(
+			lane, asFD, ar.Start, buf[:want], linux.OFFRAMP_USERSPACE_RING_OP_READ, enterFn)
 		if copied == 0 {
-			if faultAddr, ok := hemiGvisorFileFaultAddr(targetErr); ok && handleFault != nil {
+			if faultAddr, ok := offrampGvisorFileFaultAddr(targetErr); ok && handleFault != nil {
 				if err := handleFault(faultAddr, hostarch.Read); err != nil {
 					return done, err
 				}
 				continue
 			}
 			if targetErr == nil {
-				targetErr = &platform.AddressSpaceIOStreamError{Err: fmt.Errorf("HEMI gVisor ring copied 0/%d bytes without an error", want)}
+				targetErr = &platform.AddressSpaceIOStreamError{Err: fmt.Errorf("OFFRAMP gVisor ring copied 0/%d bytes without an error", want)}
 			}
 			return done, targetErr
 		}
@@ -1437,7 +1437,7 @@ func (s *subprocess) copyInToIter(ars hostarch.AddrRangeSeq, dst safemem.Writer,
 			return done, writeErr
 		}
 		if targetErr != nil {
-			if faultAddr, ok := hemiGvisorFileFaultAddr(targetErr); ok && handleFault != nil {
+			if faultAddr, ok := offrampGvisorFileFaultAddr(targetErr); ok && handleFault != nil {
 				if err := handleFault(faultAddr, hostarch.Read); err != nil {
 					return done, err
 				}
@@ -1449,44 +1449,44 @@ func (s *subprocess) copyInToIter(ars hostarch.AddrRangeSeq, dst safemem.Writer,
 			return done, nil
 		}
 		if copied != want {
-			return done, &platform.AddressSpaceIOStreamError{Err: fmt.Errorf("HEMI gVisor ring copied only %d/%d bytes without an error", copied, want)}
+			return done, &platform.AddressSpaceIOStreamError{Err: fmt.Errorf("OFFRAMP gVisor ring copied only %d/%d bytes without an error", copied, want)}
 		}
 	}
 	return done, nil
 }
 
-// EnsureAccess faults in and validates a HEMI-managed user range without
+// EnsureAccess faults in and validates a OFFRAMP-managed user range without
 // consulting the sentry's VMA/PMA metadata.
 func (s *subprocess) EnsureAccess(addr hostarch.Addr, length uint64, at hostarch.AccessType) (uint64, error) {
-	if !hemiGvisorContainsUserMem(addr, length) {
+	if !offrampGvisorContainsUserMem(addr, length) {
 		return 0, platform.AddressSpaceIOUnavailable{}
 	}
-	device := s.hemiGvisorDevice
-	if device == nil || !s.hemiGvisorActive() {
+	device := s.offrampGvisorDevice
+	if device == nil || !s.offrampGvisorActive() {
 		return 0, platform.AddressSpaceIOUnavailable{}
 	}
 
 	var access uint32
 	if at.Read {
-		access |= linux.HEMI_USERSPACE_ACCESS_READ
+		access |= linux.OFFRAMP_USERSPACE_ACCESS_READ
 	}
 	if at.Write {
-		access |= linux.HEMI_USERSPACE_ACCESS_WRITE
+		access |= linux.OFFRAMP_USERSPACE_ACCESS_WRITE
 	}
 	if access == 0 || at.Execute {
 		return 0, platform.AddressSpaceIOUnavailable{}
 	}
 
-	req := linux.HemiUserspaceProbeUser{
+	req := linux.OfframpUserspaceProbeUser{
 		Addr:   uint64(addr),
 		Len:    length,
 		Access: access,
 	}
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_PROBE_USER),
+		unix.SYS_IOCTL, uintptr(s.offrampGvisorASFD), uintptr(linux.OFFRAMP_USERSPACE_PROBE_USER),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	if errno != 0 {
-		return req.Done, fmt.Errorf("HEMI gVisor probe user ioctl: %w", errno)
+		return req.Done, fmt.Errorf("OFFRAMP gVisor probe user ioctl: %w", errno)
 	}
 	if req.Result != 0 {
 		if unix.Errno(-req.Result) == unix.EAGAIN {
@@ -1497,48 +1497,48 @@ func (s *subprocess) EnsureAccess(addr hostarch.Addr, length uint64, at hostarch
 	return req.Done, nil
 }
 
-// ReservedAddressRange returns the user virtual-address range owned by HEMI.
+// ReservedAddressRange returns the user virtual-address range owned by OFFRAMP.
 func (s *subprocess) ReservedAddressRange() hostarch.AddrRange {
-	if !s.hemiGvisorActive() {
+	if !s.offrampGvisorActive() {
 		return hostarch.AddrRange{}
 	}
 	return hostarch.AddrRange{
-		Start: hostarch.Addr(linux.HEMI_USERSPACE_VMAR_START),
-		End:   hostarch.Addr(linux.HEMI_USERSPACE_VMAR_END),
+		Start: hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START),
+		End:   hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_END),
 	}
 }
 
 func (s *subprocess) CopyIn(addr hostarch.Addr, dst []byte) (int, error) {
-	if !hemiGvisorContainsUserMem(addr, uint64(len(dst))) {
+	if !offrampGvisorContainsUserMem(addr, uint64(len(dst))) {
 		return 0, platform.AddressSpaceIOUnavailable{}
 	}
 	if len(dst) == 0 {
 		return 0, nil
 	}
-	if n, err, ok := s.hemiGvisorTryHotAliasCopy(
-		addr, dst, linux.HEMI_USERSPACE_ACCESS_READ); ok {
+	if n, err, ok := s.offrampGvisorTryHotAliasCopy(
+		addr, dst, linux.OFFRAMP_USERSPACE_ACCESS_READ); ok {
 		return n, err
 	}
-	return s.hemiGvisorCopy(addr, dst, linux.HEMI_USERSPACE_ACCESS_READ, linux.HEMI_USERSPACE_RING_OP_READ)
+	return s.offrampGvisorCopy(addr, dst, linux.OFFRAMP_USERSPACE_ACCESS_READ, linux.OFFRAMP_USERSPACE_RING_OP_READ)
 }
 
-// hemiGvisorCopy preserves partial ring progress when falling back to scalar
+// offrampGvisorCopy preserves partial ring progress when falling back to scalar
 // access. Callers handle alias hits before reaching this path.
-func (s *subprocess) hemiGvisorCopy(addr hostarch.Addr, buf []byte, access uint32, op uint16) (int, error) {
+func (s *subprocess) offrampGvisorCopy(addr hostarch.Addr, buf []byte, access uint32, op uint16) (int, error) {
 	var done int
-	if device := s.hemiGvisorDevice; device != nil && s.hemiGvisorActive() {
+	if device := s.offrampGvisorDevice; device != nil && s.offrampGvisorActive() {
 		if n, err, ok := device.tryRingTransfer(
-			s.hemiGvisorASFD, addr, buf, op); ok {
+			s.offrampGvisorASFD, addr, buf, op); ok {
 			done += n
-			var enterErr *hemiGvisorRingEnterError
+			var enterErr *offrampGvisorRingEnterError
 			if err == nil || !errors.As(err, &enterErr) {
 				return done, err
 			}
 		}
 	}
 	for done < len(buf) {
-		end := min(done+hemiGvisorUserMemMax, len(buf))
-		n, err := s.hemiGvisorUserMem(
+		end := min(done+offrampGvisorUserMemMax, len(buf))
+		n, err := s.offrampGvisorUserMem(
 			addr+hostarch.Addr(done), buf[done:end], access)
 		done += n
 		if err != nil {
@@ -1549,31 +1549,31 @@ func (s *subprocess) hemiGvisorCopy(addr hostarch.Addr, buf []byte, access uint3
 }
 
 func (s *subprocess) CopyOut(addr hostarch.Addr, src []byte) (int, error) {
-	if !hemiGvisorContainsUserMem(addr, uint64(len(src))) {
+	if !offrampGvisorContainsUserMem(addr, uint64(len(src))) {
 		return 0, platform.AddressSpaceIOUnavailable{}
 	}
 	if len(src) == 0 {
 		return 0, nil
 	}
-	if n, err, ok := s.hemiGvisorTryHotAliasCopy(
-		addr, src, linux.HEMI_USERSPACE_ACCESS_WRITE); ok {
+	if n, err, ok := s.offrampGvisorTryHotAliasCopy(
+		addr, src, linux.OFFRAMP_USERSPACE_ACCESS_WRITE); ok {
 		return n, err
 	}
-	return s.hemiGvisorCopy(addr, src, linux.HEMI_USERSPACE_ACCESS_WRITE, linux.HEMI_USERSPACE_RING_OP_WRITE)
+	return s.offrampGvisorCopy(addr, src, linux.OFFRAMP_USERSPACE_ACCESS_WRITE, linux.OFFRAMP_USERSPACE_RING_OP_WRITE)
 }
 
-func (s *subprocess) hemiGvisorTryHotAliasCopy(addr hostarch.Addr, buf []byte, access uint32) (int, error, bool) {
-	if len(buf) > hemiGvisorHotAliasHitBytes ||
-		hemiGvisorAliasPageBase(addr) != hemiGvisorAliasPageBase(addr+hostarch.Addr(len(buf)-1)) {
+func (s *subprocess) offrampGvisorTryHotAliasCopy(addr hostarch.Addr, buf []byte, access uint32) (int, error, bool) {
+	if len(buf) > offrampGvisorHotAliasHitBytes ||
+		offrampGvisorAliasPageBase(addr) != offrampGvisorAliasPageBase(addr+hostarch.Addr(len(buf)-1)) {
 		return 0, nil, false
 	}
-	alias, err, ok := s.hemiGvisorGetHotAliasForCopy(
-		addr, len(buf), access, hemiGvisorHotAliasMaxBytes)
+	alias, err, ok := s.offrampGvisorGetHotAliasForCopy(
+		addr, len(buf), access, offrampGvisorHotAliasMaxBytes)
 	if !ok || err != nil {
 		return 0, err, ok
 	}
 	direct := unsafe.Slice((*byte)(alias.ptr), len(buf))
-	if access&linux.HEMI_USERSPACE_ACCESS_WRITE != 0 {
+	if access&linux.OFFRAMP_USERSPACE_ACCESS_WRITE != 0 {
 		copy(direct, buf)
 	} else {
 		copy(buf, direct)
@@ -1585,9 +1585,9 @@ func (s *subprocess) hemiGvisorTryHotAliasCopy(addr hostarch.Addr, buf []byte, a
 // CopyOutIgnoringPermissions performs a privileged Sentry write through the
 // scalar portal. Unlike ordinary application I/O, this path mutates executable
 // mappings while installing syscall patches. Keeping it out of the persistent
-// alias cache makes every privileged write revalidate COW ownership in HEMI.
+// alias cache makes every privileged write revalidate COW ownership in OFFRAMP.
 func (s *subprocess) CopyOutIgnoringPermissions(addr hostarch.Addr, src []byte) (int, error) {
-	if !hemiGvisorContainsUserMem(addr, uint64(len(src))) {
+	if !offrampGvisorContainsUserMem(addr, uint64(len(src))) {
 		return 0, platform.AddressSpaceIOUnavailable{}
 	}
 	if len(src) == 0 {
@@ -1595,10 +1595,10 @@ func (s *subprocess) CopyOutIgnoringPermissions(addr hostarch.Addr, src []byte) 
 	}
 	done := 0
 	for done < len(src) {
-		end := min(done+hemiGvisorUserMemMax, len(src))
-		n, err := s.hemiGvisorUserMem(
+		end := min(done+offrampGvisorUserMemMax, len(src))
+		n, err := s.offrampGvisorUserMem(
 			addr+hostarch.Addr(done), src[done:end],
-			linux.HEMI_USERSPACE_ACCESS_WRITE|linux.HEMI_USERSPACE_ACCESS_IGNORE_PERMISSIONS)
+			linux.OFFRAMP_USERSPACE_ACCESS_WRITE|linux.OFFRAMP_USERSPACE_ACCESS_IGNORE_PERMISSIONS)
 		done += n
 		if err != nil {
 			return done, err
@@ -1608,7 +1608,7 @@ func (s *subprocess) CopyOutIgnoringPermissions(addr hostarch.Addr, src []byte) 
 }
 
 func (s *subprocess) ZeroOut(addr hostarch.Addr, toZero uintptr) (uintptr, error) {
-	if !hemiGvisorContainsUserMem(addr, uint64(toZero)) {
+	if !offrampGvisorContainsUserMem(addr, uint64(toZero)) {
 		return 0, platform.AddressSpaceIOUnavailable{}
 	}
 	if toZero == 0 {
@@ -1616,10 +1616,10 @@ func (s *subprocess) ZeroOut(addr hostarch.Addr, toZero uintptr) (uintptr, error
 	}
 	var done uintptr
 	for done < toZero {
-		length := min(toZero-done, uintptr(len(hemiGvisorZeroBuffer)))
-		n, err := s.hemiGvisorCopy(
-			addr+hostarch.Addr(done), hemiGvisorZeroBuffer[:length],
-			linux.HEMI_USERSPACE_ACCESS_WRITE, linux.HEMI_USERSPACE_RING_OP_WRITE)
+		length := min(toZero-done, uintptr(len(offrampGvisorZeroBuffer)))
+		n, err := s.offrampGvisorCopy(
+			addr+hostarch.Addr(done), offrampGvisorZeroBuffer[:length],
+			linux.OFFRAMP_USERSPACE_ACCESS_WRITE, linux.OFFRAMP_USERSPACE_RING_OP_WRITE)
 		done += uintptr(n)
 		if err != nil {
 			return done, err
@@ -1629,32 +1629,32 @@ func (s *subprocess) ZeroOut(addr hostarch.Addr, toZero uintptr) (uintptr, error
 }
 
 func (s *subprocess) SwapUint32(addr hostarch.Addr, value uint32) (uint32, error) {
-	return s.hemiGvisorAtomicUint32(addr, linux.HEMI_USERSPACE_ATOMIC_U32_SWAP, 0, value)
+	return s.offrampGvisorAtomicUint32(addr, linux.OFFRAMP_USERSPACE_ATOMIC_U32_SWAP, 0, value)
 }
 
 func (s *subprocess) CompareAndSwapUint32(addr hostarch.Addr, old, value uint32) (uint32, error) {
-	return s.hemiGvisorAtomicUint32(addr, linux.HEMI_USERSPACE_ATOMIC_U32_CMPXCHG, old, value)
+	return s.offrampGvisorAtomicUint32(addr, linux.OFFRAMP_USERSPACE_ATOMIC_U32_CMPXCHG, old, value)
 }
 
 func (s *subprocess) LoadUint32(addr hostarch.Addr) (uint32, error) {
-	return s.hemiGvisorAtomicUint32(addr, linux.HEMI_USERSPACE_ATOMIC_U32_LOAD, 0, 0)
+	return s.offrampGvisorAtomicUint32(addr, linux.OFFRAMP_USERSPACE_ATOMIC_U32_LOAD, 0, 0)
 }
 
 // SharedFutexKey implements platform.AddressSpaceSharedFutexKey.
 func (s *subprocess) SharedFutexKey(addr hostarch.Addr) (uint64, error) {
-	device := s.hemiGvisorDevice
-	if device == nil || !s.hemiGvisorActive() {
+	device := s.offrampGvisorDevice
+	if device == nil || !s.offrampGvisorActive() {
 		return 0, unix.EFAULT
 	}
 	if !device.sharedAnonymous {
 		return 0, nil
 	}
-	req := linux.HemiUserspaceFutexKey{
+	req := linux.OfframpUserspaceFutexKey{
 		Addr:   uint64(addr),
-		Access: linux.HEMI_USERSPACE_ACCESS_READ,
+		Access: linux.OFFRAMP_USERSPACE_ACCESS_READ,
 	}
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_FUTEX_KEY),
+		unix.SYS_IOCTL, uintptr(s.offrampGvisorASFD), uintptr(linux.OFFRAMP_USERSPACE_FUTEX_KEY),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	if errno != 0 {
 		return 0, errno
@@ -1665,26 +1665,26 @@ func (s *subprocess) SharedFutexKey(addr hostarch.Addr) (uint64, error) {
 	return uint64(req.Key), nil
 }
 
-func (s *subprocess) hemiGvisorAtomicUint32(addr hostarch.Addr, op, old, new uint32) (uint32, error) {
-	if !hemiGvisorContainsUserMem(addr, 4) {
+func (s *subprocess) offrampGvisorAtomicUint32(addr hostarch.Addr, op, old, new uint32) (uint32, error) {
+	if !offrampGvisorContainsUserMem(addr, 4) {
 		return 0, platform.AddressSpaceIOUnavailable{}
 	}
-	if value, err, ok := s.hemiGvisorTryHotAliasAtomicUint32(addr, op, old, new); ok {
+	if value, err, ok := s.offrampGvisorTryHotAliasAtomicUint32(addr, op, old, new); ok {
 		return value, err
 	}
-	device := s.hemiGvisorDevice
-	if device == nil || !s.hemiGvisorActive() {
+	device := s.offrampGvisorDevice
+	if device == nil || !s.offrampGvisorActive() {
 		return 0, platform.AddressSpaceIOUnavailable{}
 	}
 
-	req := linux.HemiUserspaceAtomicU32{
+	req := linux.OfframpUserspaceAtomicU32{
 		Addr: uint64(addr),
 		Op:   op,
 		Old:  old,
 		New:  new,
 	}
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_ATOMIC_U32),
+		unix.SYS_IOCTL, uintptr(s.offrampGvisorASFD), uintptr(linux.OFFRAMP_USERSPACE_ATOMIC_U32),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	if errno == 0 {
 		return req.Value, nil
@@ -1695,26 +1695,26 @@ func (s *subprocess) hemiGvisorAtomicUint32(addr hostarch.Addr, op, old, new uin
 	if errno == unix.EAGAIN {
 		return 0, platform.AddressSpaceFileFault{Addr: addr}
 	}
-	return 0, fmt.Errorf("HEMI gVisor atomic u32 ioctl: %w", errno)
+	return 0, fmt.Errorf("OFFRAMP gVisor atomic u32 ioctl: %w", errno)
 }
 
-func (s *subprocess) hemiGvisorTryHotAliasAtomicUint32(addr hostarch.Addr, op, old, new uint32) (uint32, error, bool) {
+func (s *subprocess) offrampGvisorTryHotAliasAtomicUint32(addr hostarch.Addr, op, old, new uint32) (uint32, error, bool) {
 	if addr&3 != 0 {
 		return 0, nil, false
 	}
 	// Atomic words are normally synchronization state and are revisited much
 	// more often than ordinary copy ranges. Reach the shared cache admission
 	// threshold sooner without making short-lived copy workloads map it.
-	if s.hemiGvisorHotAlias.Load() == nil {
-		for i := 1; i < hemiGvisorAtomicAliasWeight; i++ {
-			s.hemiGvisorAdmitHotAliasCache()
+	if s.offrampGvisorHotAlias.Load() == nil {
+		for i := 1; i < offrampGvisorAtomicAliasWeight; i++ {
+			s.offrampGvisorAdmitHotAliasCache()
 		}
 	}
-	access := uint32(linux.HEMI_USERSPACE_ACCESS_WRITE)
-	if op == linux.HEMI_USERSPACE_ATOMIC_U32_LOAD {
-		access = linux.HEMI_USERSPACE_ACCESS_READ
+	access := uint32(linux.OFFRAMP_USERSPACE_ACCESS_WRITE)
+	if op == linux.OFFRAMP_USERSPACE_ATOMIC_U32_LOAD {
+		access = linux.OFFRAMP_USERSPACE_ACCESS_READ
 	}
-	alias, err, ok := s.hemiGvisorGetHotAlias(addr, 4, access)
+	alias, err, ok := s.offrampGvisorGetHotAlias(addr, 4, access)
 	if !ok || err != nil {
 		return 0, err, ok
 	}
@@ -1722,18 +1722,18 @@ func (s *subprocess) hemiGvisorTryHotAliasAtomicUint32(addr hostarch.Addr, op, o
 	word := (*uint32)(alias.ptr)
 	var value uint32
 	switch op {
-	case linux.HEMI_USERSPACE_ATOMIC_U32_LOAD:
+	case linux.OFFRAMP_USERSPACE_ATOMIC_U32_LOAD:
 		value = atomic.LoadUint32(word)
-	case linux.HEMI_USERSPACE_ATOMIC_U32_SWAP:
+	case linux.OFFRAMP_USERSPACE_ATOMIC_U32_SWAP:
 		value = atomic.SwapUint32(word, new)
-	case linux.HEMI_USERSPACE_ATOMIC_U32_CMPXCHG:
+	case linux.OFFRAMP_USERSPACE_ATOMIC_U32_CMPXCHG:
 		for {
 			value = atomic.LoadUint32(word)
 			if value != old || atomic.CompareAndSwapUint32(word, old, new) {
 				break
 			}
 		}
-	case linux.HEMI_USERSPACE_ATOMIC_U32_ADD:
+	case linux.OFFRAMP_USERSPACE_ATOMIC_U32_ADD:
 		value = atomic.AddUint32(word, new) - new
 	default:
 		alias.release()
@@ -1743,9 +1743,9 @@ func (s *subprocess) hemiGvisorTryHotAliasAtomicUint32(addr hostarch.Addr, op, o
 	return value, nil, true
 }
 
-func (d *hemiGvisorDeviceState) registerFileTokens(provider platform.PrivateFileProvider) (uint64, uint64, error) {
+func (d *offrampGvisorDeviceState) registerFileTokens(provider platform.PrivateFileProvider) (uint64, uint64, error) {
 	if provider == nil {
-		return 0, 0, fmt.Errorf("HEMI gVisor file token has no mapping provider")
+		return 0, 0, fmt.Errorf("OFFRAMP gVisor file token has no mapping provider")
 	}
 	identity := provider.InodeIdentity()
 	d.tokenMu.Lock()
@@ -1756,12 +1756,12 @@ func (d *hemiGvisorDeviceState) registerFileTokens(provider platform.PrivateFile
 		tokenCount++
 	}
 	if d.nextToken > ^uint64(0)-tokenCount {
-		return 0, 0, fmt.Errorf("HEMI gVisor token space exhausted")
+		return 0, 0, fmt.Errorf("OFFRAMP gVisor token space exhausted")
 	}
 	fileToken := d.nextToken + 1
 	d.nextToken = fileToken
 	if d.tokens == nil {
-		d.tokens = make(map[uint64]hemiGvisorToken)
+		d.tokens = make(map[uint64]offrampGvisorToken)
 	}
 	if d.inodes == nil {
 		d.inodes = make(map[platform.PrivateFileIdentity]uint64)
@@ -1771,8 +1771,8 @@ func (d *hemiGvisorDeviceState) registerFileTokens(provider platform.PrivateFile
 	// by mappings of the same file identity and owns one additional provider
 	// reference until the core releases its final inode reference.
 	provider.IncRef()
-	d.tokens[fileToken] = hemiGvisorToken{
-		kind:     linux.HEMI_USERSPACE_RELEASE_FILE,
+	d.tokens[fileToken] = offrampGvisorToken{
+		kind:     linux.OFFRAMP_USERSPACE_RELEASE_FILE,
 		provider: provider,
 		refs:     1,
 	}
@@ -1784,8 +1784,8 @@ func (d *hemiGvisorDeviceState) registerFileTokens(provider platform.PrivateFile
 		d.nextToken++
 		inodeToken = d.nextToken
 		provider.IncRef()
-		d.tokens[inodeToken] = hemiGvisorToken{
-			kind:     linux.HEMI_USERSPACE_RELEASE_INODE,
+		d.tokens[inodeToken] = offrampGvisorToken{
+			kind:     linux.OFFRAMP_USERSPACE_RELEASE_INODE,
 			provider: provider,
 			identity: identity,
 			refs:     1,
@@ -1795,33 +1795,33 @@ func (d *hemiGvisorDeviceState) registerFileTokens(provider platform.PrivateFile
 	return fileToken, inodeToken, nil
 }
 
-func (d *hemiGvisorDeviceState) lookupFileToken(token uint64) (platform.PrivateFileProvider, error) {
+func (d *offrampGvisorDeviceState) lookupFileToken(token uint64) (platform.PrivateFileProvider, error) {
 	d.tokenMu.Lock()
 	defer d.tokenMu.Unlock()
 	entry, ok := d.tokens[token]
-	if !ok || entry.kind != linux.HEMI_USERSPACE_RELEASE_FILE ||
+	if !ok || entry.kind != linux.OFFRAMP_USERSPACE_RELEASE_FILE ||
 		entry.provider == nil {
-		return nil, fmt.Errorf("HEMI gVisor file fault returned stale token %d", token)
+		return nil, fmt.Errorf("OFFRAMP gVisor file fault returned stale token %d", token)
 	}
 	entry.provider.IncRef()
 	return entry.provider, nil
 }
 
-func (d *hemiGvisorDeviceState) releaseToken(ctx context.Context, token uint64, kind uint32, count uint64) error {
+func (d *offrampGvisorDeviceState) releaseToken(ctx context.Context, token uint64, kind uint32, count uint64) error {
 	if count == 0 {
-		return fmt.Errorf("HEMI gVisor release token %d has zero count", token)
+		return fmt.Errorf("OFFRAMP gVisor release token %d has zero count", token)
 	}
 	d.tokenMu.Lock()
 	entry, ok := d.tokens[token]
 	if !ok || entry.kind != kind || count > entry.refs {
 		d.tokenMu.Unlock()
-		return fmt.Errorf("HEMI gVisor release token %d has invalid kind/count %d/%d", token, kind, count)
+		return fmt.Errorf("OFFRAMP gVisor release token %d has invalid kind/count %d/%d", token, kind, count)
 	}
 	entry.refs -= count
 	last := entry.refs == 0
 	if entry.refs == 0 {
 		delete(d.tokens, token)
-		if kind == linux.HEMI_USERSPACE_RELEASE_INODE {
+		if kind == linux.OFFRAMP_USERSPACE_RELEASE_INODE {
 			delete(d.inodes, entry.identity)
 		}
 	} else {
@@ -1829,62 +1829,62 @@ func (d *hemiGvisorDeviceState) releaseToken(ctx context.Context, token uint64, 
 	}
 	d.tokenMu.Unlock()
 	switch kind {
-	case linux.HEMI_USERSPACE_RELEASE_FILE:
+	case linux.OFFRAMP_USERSPACE_RELEASE_FILE:
 		if entry.provider == nil {
-			return fmt.Errorf("HEMI gVisor token %d has no provider", token)
+			return fmt.Errorf("OFFRAMP gVisor token %d has no provider", token)
 		}
 		for range count {
 			entry.provider.DecRef(ctx)
 		}
-	case linux.HEMI_USERSPACE_RELEASE_INODE:
+	case linux.OFFRAMP_USERSPACE_RELEASE_INODE:
 		if entry.provider == nil {
-			return fmt.Errorf("HEMI gVisor inode token %d has no provider", token)
+			return fmt.Errorf("OFFRAMP gVisor inode token %d has no provider", token)
 		}
 		if last {
 			entry.provider.DecRef(ctx)
 		}
 	default:
-		return fmt.Errorf("HEMI gVisor release token %d has unknown kind %d", token, kind)
+		return fmt.Errorf("OFFRAMP gVisor release token %d has unknown kind %d", token, kind)
 	}
 	return nil
 }
 
-func (d *hemiGvisorDeviceState) rollbackFileTokens(ctx context.Context, fileToken, inodeToken uint64) {
-	if err := d.releaseToken(ctx, fileToken, linux.HEMI_USERSPACE_RELEASE_FILE, 1); err != nil {
-		log.Warningf("HEMI gVisor failed to roll back file token: %v", err)
+func (d *offrampGvisorDeviceState) rollbackFileTokens(ctx context.Context, fileToken, inodeToken uint64) {
+	if err := d.releaseToken(ctx, fileToken, linux.OFFRAMP_USERSPACE_RELEASE_FILE, 1); err != nil {
+		log.Warningf("OFFRAMP gVisor failed to roll back file token: %v", err)
 	}
-	if err := d.releaseToken(ctx, inodeToken, linux.HEMI_USERSPACE_RELEASE_INODE, 1); err != nil {
-		log.Warningf("HEMI gVisor failed to roll back inode token: %v", err)
+	if err := d.releaseToken(ctx, inodeToken, linux.OFFRAMP_USERSPACE_RELEASE_INODE, 1); err != nil {
+		log.Warningf("OFFRAMP gVisor failed to roll back inode token: %v", err)
 	}
 }
 
-func (d *hemiGvisorDeviceState) drainReleases(ctx context.Context) error {
+func (d *offrampGvisorDeviceState) drainReleases(ctx context.Context) error {
 	for queue := uint32(0); queue < d.releaseCount; queue++ {
 		offset := uint64(queue) * uint64(d.releaseStride)
-		ring := (*linux.HemiUserspaceReleaseRing)(
+		ring := (*linux.OfframpUserspaceReleaseRing)(
 			unsafe.Pointer(&d.releaseMapping[offset]))
 		head := atomic.LoadUint32(&ring.Head)
 		tail := atomic.LoadUint32(&ring.Tail)
-		if head >= linux.HEMI_USERSPACE_RELEASE_RING_ENTRIES ||
-			tail >= linux.HEMI_USERSPACE_RELEASE_RING_ENTRIES {
-			return fmt.Errorf("HEMI gVisor release queue %d has invalid indices %d/%d", queue, head, tail)
+		if head >= linux.OFFRAMP_USERSPACE_RELEASE_RING_ENTRIES ||
+			tail >= linux.OFFRAMP_USERSPACE_RELEASE_RING_ENTRIES {
+			return fmt.Errorf("OFFRAMP gVisor release queue %d has invalid indices %d/%d", queue, head, tail)
 		}
 		for head != tail {
 			record := ring.Records[head]
 			if record.Reserved != 0 || record.Token == 0 || record.Count == 0 {
-				return fmt.Errorf("HEMI gVisor release queue %d returned invalid record %+v", queue, record)
+				return fmt.Errorf("OFFRAMP gVisor release queue %d returned invalid record %+v", queue, record)
 			}
 			if err := d.releaseToken(ctx, record.Token, record.Type, record.Count); err != nil {
 				return err
 			}
-			head = (head + 1) % linux.HEMI_USERSPACE_RELEASE_RING_ENTRIES
+			head = (head + 1) % linux.OFFRAMP_USERSPACE_RELEASE_RING_ENTRIES
 			atomic.StoreUint32(&ring.Head, head)
 		}
 	}
 	return nil
 }
 
-func hemiGvisorPageFaultErrorCode(at hostarch.AccessType) uint64 {
+func offrampGvisorPageFaultErrorCode(at hostarch.AccessType) uint64 {
 	errorCode := uint64(linux.X86_PF_USER)
 	if at.Write {
 		errorCode |= linux.X86_PF_WRITE
@@ -1895,25 +1895,25 @@ func hemiGvisorPageFaultErrorCode(at hostarch.AccessType) uint64 {
 	return errorCode
 }
 
-type hemiGvisorFileRangeRef struct {
+type offrampGvisorFileRangeRef struct {
 	file memmap.File
 	fr   memmap.FileRange
 }
 
-func hemiGvisorReleaseFileRanges(refs []hemiGvisorFileRangeRef) {
+func offrampGvisorReleaseFileRanges(refs []offrampGvisorFileRangeRef) {
 	for _, ref := range refs {
 		ref.file.DecRef(ref.fr)
 	}
 }
 
-func hemiGvisorTranslateFilePages(ctx context.Context, provider platform.PrivateFileProvider, offset uint64, count uint32, at hostarch.AccessType) ([]linux.HemiUserspaceFilePage, []hemiGvisorFileRangeRef, error) {
+func offrampGvisorTranslateFilePages(ctx context.Context, provider platform.PrivateFileProvider, offset uint64, count uint32, at hostarch.AccessType) ([]linux.OfframpUserspaceFilePage, []offrampGvisorFileRangeRef, error) {
 	end := offset + uint64(count)*uint64(hostarch.PageSize)
 	if end < offset {
-		return nil, nil, fmt.Errorf("HEMI gVisor file fault range overflows at offset %#x", offset)
+		return nil, nil, fmt.Errorf("OFFRAMP gVisor file fault range overflows at offset %#x", offset)
 	}
 
 	// Private mappings always source data through a readable translation;
-	// HEMI performs the write-fault COW after importing the page-cache page.
+	// OFFRAMP performs the write-fault COW after importing the page-cache page.
 	perms := at
 	perms.Read = true
 	perms.Write = false
@@ -1921,10 +1921,10 @@ func hemiGvisorTranslateFilePages(ctx context.Context, provider platform.Private
 	optional := required
 	ts, translateErr := provider.Translate(ctx, required, optional, perms)
 
-	pages := make([]linux.HemiUserspaceFilePage, 0, count)
-	refs := make([]hemiGvisorFileRangeRef, 0, len(ts))
+	pages := make([]linux.OfframpUserspaceFilePage, 0, count)
+	refs := make([]offrampGvisorFileRangeRef, 0, len(ts))
 	for _, t := range ts {
-		refs = append(refs, hemiGvisorFileRangeRef{
+		refs = append(refs, offrampGvisorFileRangeRef{
 			file: t.File,
 			fr:   t.FileRange(),
 		})
@@ -1945,15 +1945,15 @@ func hemiGvisorTranslateFilePages(ctx context.Context, provider platform.Private
 		}
 		fd, err := t.File.DataFD(fr)
 		if err != nil {
-			hemiGvisorReleaseFileRanges(refs)
+			offrampGvisorReleaseFileRanges(refs)
 			return nil, nil, err
 		}
 		if fd < 0 || hostOffset%uint64(hostarch.PageSize) != 0 {
-			hemiGvisorReleaseFileRanges(refs)
-			return nil, nil, fmt.Errorf("HEMI gVisor translation returned fd=%d offset=%#x", fd, hostOffset)
+			offrampGvisorReleaseFileRanges(refs)
+			return nil, nil, fmt.Errorf("OFFRAMP gVisor translation returned fd=%d offset=%#x", fd, hostOffset)
 		}
 		for next < sourceEnd {
-			pages = append(pages, linux.HemiUserspaceFilePage{
+			pages = append(pages, linux.OfframpUserspaceFilePage{
 				HostFD:     int64(fd),
 				HostOffset: hostOffset,
 			})
@@ -1965,84 +1965,84 @@ func hemiGvisorTranslateFilePages(ctx context.Context, provider platform.Private
 		}
 	}
 	if len(pages) == 0 {
-		hemiGvisorReleaseFileRanges(refs)
+		offrampGvisorReleaseFileRanges(refs)
 		if translateErr != nil {
 			return nil, nil, translateErr
 		}
-		return nil, nil, fmt.Errorf("HEMI gVisor translation did not cover file offset %#x", offset)
+		return nil, nil, fmt.Errorf("OFFRAMP gVisor translation did not cover file offset %#x", offset)
 	}
 	return pages, refs, nil
 }
 
-// ResolveFileFault implements platform.AddressSpaceFilePager. HEMI owns the
+// ResolveFileFault implements platform.AddressSpaceFilePager. OFFRAMP owns the
 // mapping; gVisor only resolves the opaque file token returned by the core.
 func (s *subprocess) ResolveFileFault(ctx context.Context, addr hostarch.Addr, at hostarch.AccessType, ignorePermissions bool) (bool, error) {
-	if !hemiGvisorContainsUserMem(addr, 1) {
+	if !offrampGvisorContainsUserMem(addr, 1) {
 		return false, nil
 	}
-	device := s.hemiGvisorDevice
-	if device == nil || !s.hemiGvisorActive() {
+	device := s.offrampGvisorDevice
+	if device == nil || !s.offrampGvisorActive() {
 		return false, nil
 	}
 
-	req := linux.HemiUserspaceFileFault{
+	req := linux.OfframpUserspaceFileFault{
 		Addr:      uint64(addr),
-		ErrorCode: hemiGvisorPageFaultErrorCode(at),
-		Phase:     linux.HEMI_USERSPACE_FILE_FAULT_QUERY,
+		ErrorCode: offrampGvisorPageFaultErrorCode(at),
+		Phase:     linux.OFFRAMP_USERSPACE_FILE_FAULT_QUERY,
 	}
 	if ignorePermissions {
-		req.ErrorCode |= linux.HEMI_USERSPACE_PF_IGNORE_PERMISSIONS
+		req.ErrorCode |= linux.OFFRAMP_USERSPACE_PF_IGNORE_PERMISSIONS
 	}
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_FILE_FAULT),
+		unix.SYS_IOCTL, uintptr(s.offrampGvisorASFD), uintptr(linux.OFFRAMP_USERSPACE_FILE_FAULT),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	if errno != 0 {
-		return false, fmt.Errorf("HEMI gVisor file fault query ioctl: %w", errno)
+		return false, fmt.Errorf("OFFRAMP gVisor file fault query ioctl: %w", errno)
 	}
 	switch req.Action {
-	case linux.HEMI_USERSPACE_FILE_FAULT_RETRY:
+	case linux.OFFRAMP_USERSPACE_FILE_FAULT_RETRY:
 		return true, nil
-	case linux.HEMI_USERSPACE_FILE_FAULT_HANDLED:
+	case linux.OFFRAMP_USERSPACE_FILE_FAULT_HANDLED:
 		if req.NumPages != 0 {
-			return false, fmt.Errorf("HEMI gVisor handled file fault returned %d pages", req.NumPages)
+			return false, fmt.Errorf("OFFRAMP gVisor handled file fault returned %d pages", req.NumPages)
 		}
 		return true, nil
-	case linux.HEMI_USERSPACE_FILE_FAULT_GUEST_HANDLE:
+	case linux.OFFRAMP_USERSPACE_FILE_FAULT_GUEST_HANDLE:
 		if req.NumPages != 0 {
-			return false, fmt.Errorf("HEMI gVisor fallback file fault returned %d pages", req.NumPages)
+			return false, fmt.Errorf("OFFRAMP gVisor fallback file fault returned %d pages", req.NumPages)
 		}
 		return false, nil
-	case linux.HEMI_USERSPACE_FILE_FAULT_GET_FILE_PAGE:
+	case linux.OFFRAMP_USERSPACE_FILE_FAULT_GET_FILE_PAGE:
 	default:
-		return false, fmt.Errorf("HEMI gVisor file fault query returned unknown action %d", req.Action)
+		return false, fmt.Errorf("OFFRAMP gVisor file fault query returned unknown action %d", req.Action)
 	}
 	if req.NumPages == 0 ||
-		req.NumPages > linux.HEMI_USERSPACE_FILE_FAULT_MAX_PAGES ||
+		req.NumPages > linux.OFFRAMP_USERSPACE_FILE_FAULT_MAX_PAGES ||
 		req.Offset%uint64(hostarch.PageSize) != 0 {
-		return false, fmt.Errorf("HEMI gVisor file fault returned invalid range token=%d offset=%#x pages=%d",
+		return false, fmt.Errorf("OFFRAMP gVisor file fault returned invalid range token=%d offset=%#x pages=%d",
 			req.FileToken, req.Offset, req.NumPages)
 	}
 
 	provider, err := device.lookupFileToken(req.FileToken)
-	var pages []linux.HemiUserspaceFilePage
-	var refs []hemiGvisorFileRangeRef
+	var pages []linux.OfframpUserspaceFilePage
+	var refs []offrampGvisorFileRangeRef
 	if err == nil {
 		defer provider.DecRef(ctx)
-		pages, refs, err = hemiGvisorTranslateFilePages(
+		pages, refs, err = offrampGvisorTranslateFilePages(
 			ctx, provider, req.Offset, req.NumPages, at)
 	}
 	// Even negative translations must be checked against the Host cookie.
 	// This includes tokens released by a concurrent munmap while QUERY was
 	// in flight: a stale failure must not SIGBUS a replacement mapping.
 	translateErr := err
-	defer hemiGvisorReleaseFileRanges(refs)
+	defer offrampGvisorReleaseFileRanges(refs)
 
-	req.Phase = linux.HEMI_USERSPACE_FILE_FAULT_COMPLETE
-	req.PageSource = linux.HEMI_USERSPACE_FILE_PAGES_HOST_FD
+	req.Phase = linux.OFFRAMP_USERSPACE_FILE_FAULT_COMPLETE
+	req.PageSource = linux.OFFRAMP_USERSPACE_FILE_PAGES_HOST_FD
 	req.NumPages = uint32(len(pages))
 	copy(req.Pages[:], pages)
 	errno = hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_FILE_FAULT),
+		unix.SYS_IOCTL, uintptr(s.offrampGvisorASFD), uintptr(linux.OFFRAMP_USERSPACE_FILE_FAULT),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	runtime.KeepAlive(pages)
 	if errno != 0 {
@@ -2058,37 +2058,37 @@ func (s *subprocess) ResolveFileFault(ctx context.Context, addr hostarch.Addr, a
 		case unix.EAGAIN:
 			return false, nil
 		default:
-			return false, fmt.Errorf("HEMI gVisor file fault complete ioctl: %w", errno)
+			return false, fmt.Errorf("OFFRAMP gVisor file fault complete ioctl: %w", errno)
 		}
 	}
 
 	// COMPLETE synchronously acquires Host page-cache references. gVisor may
 	// drop its temporary memmap.File references when the ioctl returns.
 	switch req.Action {
-	case linux.HEMI_USERSPACE_FILE_FAULT_RETRY:
+	case linux.OFFRAMP_USERSPACE_FILE_FAULT_RETRY:
 		// The mapping changed while Translate was running. The old pages
 		// were consumed, not installed. Retry the access (and QUERY if it
 		// still faults), never COMPLETE again with these pages.
 		return true, nil
-	case linux.HEMI_USERSPACE_FILE_FAULT_HANDLED:
+	case linux.OFFRAMP_USERSPACE_FILE_FAULT_HANDLED:
 		return true, nil
-	case linux.HEMI_USERSPACE_FILE_FAULT_GUEST_HANDLE:
+	case linux.OFFRAMP_USERSPACE_FILE_FAULT_GUEST_HANDLE:
 		return false, nil
 	default:
-		return false, fmt.Errorf("HEMI gVisor file fault complete returned unknown action %d", req.Action)
+		return false, fmt.Errorf("OFFRAMP gVisor file fault complete returned unknown action %d", req.Action)
 	}
 }
 
 // MapPrivateFile implements platform.AddressSpacePrivateFileMapper. gVisor
-// validates the Guest file and returns provider tokens; HEMI remains the only
+// validates the Guest file and returns provider tokens; OFFRAMP remains the only
 // owner of the resulting VMA.
 func (s *subprocess) MapPrivateFile(ctx context.Context, addr hostarch.Addr, length, prot, flags uint64, guestFD int32, offset uint64, provider platform.PrivateFileProvider) (hostarch.Addr, bool, error) {
 	if flags&linux.MAP_PRIVATE == 0 || flags&linux.MAP_SHARED != 0 {
 		return 0, false, nil
 	}
 
-	device := s.hemiGvisorDevice
-	if device == nil || !device.fileInvalidation || !s.hemiGvisorActive() {
+	device := s.offrampGvisorDevice
+	if device == nil || !device.fileInvalidation || !s.offrampGvisorActive() {
 		return 0, false, nil
 	}
 	fileToken, inodeToken, err := device.registerFileTokens(provider)
@@ -2101,7 +2101,7 @@ func (s *subprocess) MapPrivateFile(ctx context.Context, addr hostarch.Addr, len
 		device.rollbackFileTokens(ctx, fileToken, inodeToken)
 		return 0, true, err
 	}
-	req := linux.HemiUserspaceMapFile{
+	req := linux.OfframpUserspaceMapFile{
 		Args: [6]uint64{
 			uint64(addr),
 			length,
@@ -2114,7 +2114,7 @@ func (s *subprocess) MapPrivateFile(ctx context.Context, addr hostarch.Addr, len
 		InodeToken: inodeToken,
 	}
 	errno := hostsyscall.RawSyscallErrno6(
-		unix.SYS_IOCTL, uintptr(s.hemiGvisorASFD), uintptr(linux.HEMI_USERSPACE_MAP_FILE),
+		unix.SYS_IOCTL, uintptr(s.offrampGvisorASFD), uintptr(linux.OFFRAMP_USERSPACE_MAP_FILE),
 		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 	if errno != 0 {
 		if errno == unix.EALREADY {
@@ -2123,49 +2123,49 @@ func (s *subprocess) MapPrivateFile(ctx context.Context, addr hostarch.Addr, len
 		} else {
 			device.rollbackFileTokens(ctx, fileToken, inodeToken)
 		}
-		return 0, true, fmt.Errorf("HEMI gVisor map file ioctl: %w", errno)
+		return 0, true, fmt.Errorf("OFFRAMP gVisor map file ioctl: %w", errno)
 	}
 
 	// Core owns the tokens once MAP_FILE reaches it, including GuestHandle
 	// and semantic-error results. The release goroutine owns them from here.
 	device.notifyReleaseDrain()
 	if req.Reserved != 0 {
-		return 0, true, fmt.Errorf("HEMI gVisor map file returned reserved data")
+		return 0, true, fmt.Errorf("OFFRAMP gVisor map file returned reserved data")
 	}
 	switch req.Action {
-	case linux.HEMI_USERSPACE_MAP_GUEST_HANDLE:
+	case linux.OFFRAMP_USERSPACE_MAP_GUEST_HANDLE:
 		if req.Result != 0 {
-			return 0, true, fmt.Errorf("HEMI gVisor map fallback returned result %#x", req.Result)
+			return 0, true, fmt.Errorf("OFFRAMP gVisor map fallback returned result %#x", req.Result)
 		}
 		return 0, false, nil
-	case linux.HEMI_USERSPACE_MAP_HANDLED:
+	case linux.OFFRAMP_USERSPACE_MAP_HANDLED:
 		if req.Result < 0 {
 			return 0, true, linuxerr.ErrorFromUnix(unix.Errno(-req.Result))
 		}
 		return hostarch.Addr(req.Result), true, nil
 	default:
-		return 0, true, fmt.Errorf("HEMI gVisor map returned unknown action %d", req.Action)
+		return 0, true, fmt.Errorf("OFFRAMP gVisor map returned unknown action %d", req.Action)
 	}
 }
 
-func (d *hemiGvisorDeviceState) invalidateFile(inode uint64, r memmap.MappableRange, cows bool) {
-	req := linux.HemiUserspaceFileInvalidate{
+func (d *offrampGvisorDeviceState) invalidateFile(inode uint64, r memmap.MappableRange, cows bool) {
+	req := linux.OfframpUserspaceFileInvalidate{
 		InodeToken: inode,
 		Start:      r.Start,
 		End:        r.End,
 	}
 	if cows {
-		req.Flags = linux.HEMI_USERSPACE_FILE_INVALIDATE_COW
+		req.Flags = linux.OFFRAMP_USERSPACE_FILE_INVALIDATE_COW
 	}
-	for _, phase := range []uint32{linux.HEMI_USERSPACE_FILE_INVALIDATE_BEGIN, linux.HEMI_USERSPACE_FILE_INVALIDATE_END} {
+	for _, phase := range []uint32{linux.OFFRAMP_USERSPACE_FILE_INVALIDATE_BEGIN, linux.OFFRAMP_USERSPACE_FILE_INVALIDATE_END} {
 		req.Phase = phase
 		errno := hostsyscall.RawSyscallErrno6(
-			unix.SYS_IOCTL, uintptr(d.fd), uintptr(linux.HEMI_USERSPACE_FILE_INVALIDATE),
+			unix.SYS_IOCTL, uintptr(d.fd), uintptr(linux.OFFRAMP_USERSPACE_FILE_INVALIDATE),
 			uintptr(unsafe.Pointer(&req)), 0, 0, 0)
 		if errno != 0 {
 			// MappingSpace cannot report failure to the filesystem. Continuing
 			// would acknowledge invalidation with stale Host mappings.
-			panic(fmt.Sprintf("HEMI file invalidation failed: %v", errno))
+			panic(fmt.Sprintf("OFFRAMP file invalidation failed: %v", errno))
 		}
 	}
 	d.notifyReleaseDrain()

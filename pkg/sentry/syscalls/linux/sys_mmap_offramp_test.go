@@ -23,37 +23,37 @@ import (
 )
 
 // Embed unused interfaces so unexpected calls fail rather than silently pass.
-type hemiInvalidationMappable struct {
+type offrampInvalidationMappable struct {
 	memmap.Mappable
 	ar      hostarch.AddrRange
 	offset  uint64
 	removed bool
 }
 
-func (m *hemiInvalidationMappable) AddMapping(_ context.Context, _ memmap.MappingSpace, ar hostarch.AddrRange, offset uint64, _ bool) error {
+func (m *offrampInvalidationMappable) AddMapping(_ context.Context, _ memmap.MappingSpace, ar hostarch.AddrRange, offset uint64, _ bool) error {
 	m.ar, m.offset = ar, offset
 	return nil
 }
 
-func (m *hemiInvalidationMappable) RemoveMapping(_ context.Context, _ memmap.MappingSpace, ar hostarch.AddrRange, offset uint64, _ bool) {
+func (m *offrampInvalidationMappable) RemoveMapping(_ context.Context, _ memmap.MappingSpace, ar hostarch.AddrRange, offset uint64, _ bool) {
 	if ar != m.ar || offset != m.offset {
 		panic("unregistering a different range")
 	}
 	m.removed = true
 }
 
-type hemiInvalidationIdentity struct {
+type offrampInvalidationIdentity struct {
 	memmap.MappingIdentity
 	refs int
 }
 
-func (i *hemiInvalidationIdentity) IncRef()                { i.refs++ }
-func (i *hemiInvalidationIdentity) DecRef(context.Context) { i.refs-- }
+func (i *offrampInvalidationIdentity) IncRef()                { i.refs++ }
+func (i *offrampInvalidationIdentity) DecRef(context.Context) { i.refs-- }
 
-func TestHemiInvalidationObservesRemapAndRetainedCache(t *testing.T) {
+func TestOfframpInvalidationObservesRemapAndRetainedCache(t *testing.T) {
 	ctx := context.Background()
-	m := &hemiInvalidationMappable{}
-	id := &hemiInvalidationIdentity{}
+	m := &offrampInvalidationMappable{}
+	id := &offrampInvalidationIdentity{}
 	p := &privateFileProvider{mappable: m, mappingIdentity: id}
 	p.IncRef() // file token
 	p.IncRef() // inode/cache token
@@ -90,11 +90,11 @@ func TestHemiInvalidationObservesRemapAndRetainedCache(t *testing.T) {
 	}
 }
 
-func TestHemiInvalidationCallbackIsSynchronous(t *testing.T) {
+func TestOfframpInvalidationCallbackIsSynchronous(t *testing.T) {
 	ctx := context.Background()
 	p := &privateFileProvider{
-		mappable:        &hemiInvalidationMappable{},
-		mappingIdentity: &hemiInvalidationIdentity{},
+		mappable:        &offrampInvalidationMappable{},
+		mappingIdentity: &offrampInvalidationIdentity{},
 	}
 	p.IncRef()
 	defer p.DecRef(ctx)

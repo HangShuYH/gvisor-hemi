@@ -66,19 +66,19 @@ func (t testData) GetSharedKey(addr hostarch.Addr) (Key, error) {
 	}, nil
 }
 
-type hemiTestData struct {
+type offrampTestData struct {
 	testData
 	id uint64
 }
 
-func (d hemiTestData) GetSharedKey(addr hostarch.Addr) (Key, error) {
-	return Key{Kind: KindSharedHemi, SharedID: d.id, Offset: uint64(addr) % hostarch.PageSize}, nil
+func (d offrampTestData) GetSharedKey(addr hostarch.Addr) (Key, error) {
+	return Key{Kind: KindSharedOfframp, SharedID: d.id, Offset: uint64(addr) % hostarch.PageSize}, nil
 }
 
-func TestHemiSharedIdentityAcrossManagers(t *testing.T) {
+func TestOfframpSharedIdentityAcrossManagers(t *testing.T) {
 	parent := NewManager()
 	child := parent.Fork()
-	d := hemiTestData{testData: newTestData(2 * hostarch.PageSize), id: 19}
+	d := offrampTestData{testData: newTestData(2 * hostarch.PageSize), id: 19}
 	w := newPreparedTestWaiter(t, child, d, hostarch.PageSize+8, false, 0, ^uint32(0))
 	defer child.WaitComplete(w, d)
 	other := d
@@ -97,10 +97,10 @@ func TestHemiSharedIdentityAcrossManagers(t *testing.T) {
 	}
 }
 
-func TestHemiSharedRequeueCount(t *testing.T) {
+func TestOfframpSharedRequeueCount(t *testing.T) {
 	parent := NewManager()
 	child := parent.Fork()
-	d := hemiTestData{testData: newTestData(2 * hostarch.PageSize), id: 23}
+	d := offrampTestData{testData: newTestData(2 * hostarch.PageSize), id: 23}
 	w := newPreparedTestWaiter(t, child, d, hostarch.PageSize+8, false, 0, ^uint32(0))
 	defer child.WaitComplete(w, d)
 	if n, err := parent.RequeueCmp(d, 8, 16, false, 0, 0, 1); n != 1 || err != nil {
