@@ -50,10 +50,10 @@ func cputicks() int64
 // spinloop is implemented in assembly.
 func spinloop()
 
-// offrampGvisorReleaseAliasReader publishes the end of an alias access with a
+// samoGvisorReleaseAliasReader publishes the end of an alias access with a
 // release store. The reader record is exclusively owned by the caller after a
 // successful CAS, so a sequentially consistent atomic exchange is unnecessary.
-func offrampGvisorReleaseAliasReader(state *uint64)
+func samoGvisorReleaseAliasReader(state *uint64)
 
 // getThreadContextFromID returns a ThreadContext struct that corresponds to the
 // given ID.

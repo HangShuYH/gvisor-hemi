@@ -35,7 +35,7 @@ go_library(
         "fs.go",
         "fuse.go",
         "futex.go",
-        "offramp_userspace.go",
+        "samo_userspace.go",
         "inotify.go",
         "ioctl.go",
         "ioctl_tun.go",

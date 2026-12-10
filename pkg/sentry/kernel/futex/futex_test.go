@@ -66,19 +66,19 @@ func (t testData) GetSharedKey(addr hostarch.Addr) (Key, error) {
 	}, nil
 }
 
-type offrampTestData struct {
+type samoTestData struct {
 	testData
 	id uint64
 }
 
-func (d offrampTestData) GetSharedKey(addr hostarch.Addr) (Key, error) {
-	return Key{Kind: KindSharedOfframp, SharedID: d.id, Offset: uint64(addr) % hostarch.PageSize}, nil
+func (d samoTestData) GetSharedKey(addr hostarch.Addr) (Key, error) {
+	return Key{Kind: KindSharedSAMO, SharedID: d.id, Offset: uint64(addr) % hostarch.PageSize}, nil
 }
 
-func TestOfframpSharedIdentityAcrossManagers(t *testing.T) {
+func TestSamoSharedIdentityAcrossManagers(t *testing.T) {
 	parent := NewManager()
 	child := parent.Fork()
-	d := offrampTestData{testData: newTestData(2 * hostarch.PageSize), id: 19}
+	d := samoTestData{testData: newTestData(2 * hostarch.PageSize), id: 19}
 	w := newPreparedTestWaiter(t, child, d, hostarch.PageSize+8, false, 0, ^uint32(0))
 	defer child.WaitComplete(w, d)
 	other := d
@@ -97,10 +97,10 @@ func TestOfframpSharedIdentityAcrossManagers(t *testing.T) {
 	}
 }
 
-func TestOfframpSharedRequeueCount(t *testing.T) {
+func TestSamoSharedRequeueCount(t *testing.T) {
 	parent := NewManager()
 	child := parent.Fork()
-	d := offrampTestData{testData: newTestData(2 * hostarch.PageSize), id: 23}
+	d := samoTestData{testData: newTestData(2 * hostarch.PageSize), id: 23}
 	w := newPreparedTestWaiter(t, child, d, hostarch.PageSize+8, false, 0, ^uint32(0))
 	defer child.WaitComplete(w, d)
 	if n, err := parent.RequeueCmp(d, 8, 16, false, 0, 0, 1); n != 1 || err != nil {

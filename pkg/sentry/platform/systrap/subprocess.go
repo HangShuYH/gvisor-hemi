@@ -162,24 +162,24 @@ type subprocess struct {
 	syscallThreadMu sync.Mutex
 	syscallThread   *syscallThread
 
-	// The OFFRAMP binding is fixed for the subprocess's native mm lifetime.
+	// The SAMO binding is fixed for the subprocess's native mm lifetime.
 	// AddressSpaceIO callers, including asynchronous I/O, retain a MemoryManager
 	// user reference. CLEAR and final close therefore run after these accesses
 	// finish; pool reuse preserves the binding and alias cache. Prepare checks
 	// the binding identity at reuse, not on each I/O. Fork protects the parent
 	// with PreFork and has not exposed the child. These fields are lifecycle-owned
 	// and need no additional lock.
-	offrampGvisorTGID int32
-	offrampGvisorASFD int32
-	// offrampGvisorReserved survives CLEAR and pool reuse: the Host keeps its
+	samoGvisorTGID int32
+	samoGvisorASFD int32
+	// samoGvisorReserved survives CLEAR and pool reuse: the Host keeps its
 	// sealed address reservation even if core construction subsequently fails.
-	offrampGvisorReserved bool
+	samoGvisorReserved bool
 	// A failed CLEAR must never put stale application mappings into the pool.
-	offrampGvisorPoisoned bool
-	offrampGvisorDevice   *offrampGvisorDeviceState
-	// offrampGvisorHotAlias is allocated only after one source lane becomes hot.
-	offrampGvisorHotAlias          atomic.Pointer[offrampGvisorHotAliasCache]
-	offrampGvisorHotAliasAdmission atomic.Uint64
+	samoGvisorPoisoned bool
+	samoGvisorDevice   *samoGvisorDeviceState
+	// samoGvisorHotAlias is allocated only after one source lane becomes hot.
+	samoGvisorHotAlias          atomic.Pointer[samoGvisorHotAliasCache]
+	samoGvisorHotAliasAdmission atomic.Uint64
 
 	// sysmsgThreadsMu protects sysmsgThreads
 	sysmsgThreadsMu sync.RWMutex
@@ -377,7 +377,7 @@ func newSubprocess(create func() (*thread, error), memoryFile *pgalloc.MemoryFil
 
 	// Ready.
 	sp := &subprocess{
-		offrampGvisorASFD: -1,
+		samoGvisorASFD:    -1,
 		requests:          requests,
 		faultedContexts:   make(map[*platformContext]struct{}),
 		sysmsgStackPool:   pool.Pool{Start: 0, Limit: uint64(maxChildThreads)},
@@ -530,14 +530,14 @@ func (s *subprocess) unmap() {
 // subprocesses.
 func (s *subprocess) Release() {
 	if !s.alive() {
-		s.offrampGvisorCloseAS()
+		s.samoGvisorCloseAS()
 		return
 	}
-	if err := s.offrampGvisorClearMM(); err != nil {
-		log.Warningf("OFFRAMP gVisor cannot reuse subprocess: %v", err)
-		s.offrampGvisorPoisoned = true
+	if err := s.samoGvisorClearMM(); err != nil {
+		log.Warningf("SAMO gVisor cannot reuse subprocess: %v", err)
+		s.samoGvisorPoisoned = true
 	}
-	if s.offrampGvisorPoisoned {
+	if s.samoGvisorPoisoned {
 		s.syscallThreadMu.Lock()
 		if s.syscallThread != nil && s.syscallThread.thread != nil {
 			s.syscallThread.thread.kill()
@@ -551,11 +551,11 @@ func (s *subprocess) Release() {
 
 // release returns the subprocess to the global pool.
 func (s *subprocess) release() {
-	if s.alive() && !s.offrampGvisorPoisoned {
+	if s.alive() && !s.samoGvisorPoisoned {
 		globalPool.markAvailable(s)
 		return
 	}
-	s.offrampGvisorCloseAS()
+	s.samoGvisorCloseAS()
 	if s.syscallThread != nil && s.syscallThread.seccompNotify != nil {
 		s.syscallThread.seccompNotify.Close()
 	}
@@ -1065,10 +1065,10 @@ func (s *subprocess) MapFile(addr hostarch.Addr, f memmap.File, fr memmap.FileRa
 // Unmap implements platform.AddressSpace.Unmap.
 func (s *subprocess) Unmap(addr hostarch.Addr, length uint64) {
 	// MM invalidation may expand across holes in Sentry's mapping records,
-	// including the Host's sealed OFFRAMP reservation. This platform operation
-	// removes only native mappings; OFFRAMP munmap and CLEAR update core mappings
+	// including the Host's sealed SAMO reservation. This platform operation
+	// removes only native mappings; SAMO munmap and CLEAR update core mappings
 	// separately. Preserve the reservation even if INIT did not return an AS FD.
-	for _, r := range offrampGvisorNativeUnmapRanges(addr.MustToRange(length), s.offrampGvisorReserved) {
+	for _, r := range samoGvisorNativeUnmapRanges(addr.MustToRange(length), s.samoGvisorReserved) {
 		if r.Length() == 0 {
 			continue
 		}

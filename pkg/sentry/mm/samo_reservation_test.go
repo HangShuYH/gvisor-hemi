@@ -144,7 +144,7 @@ func TestPlatformSharedFutexIdentity(t *testing.T) {
 	}
 	addr := mm.reservedAR.Start + 12
 	key, err := mm.GetSharedFutexKey(ctx, addr)
-	if err != nil || key.Kind != futex.KindSharedOfframp || key.SharedID != 123 || key.Offset != 12 {
+	if err != nil || key.Kind != futex.KindSharedSAMO || key.SharedID != 123 || key.Offset != 12 {
 		t.Fatalf("shared key: (%+v, %v)", key, err)
 	}
 	as.id = 0

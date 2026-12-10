@@ -180,7 +180,7 @@ restart:
 	if err != nil {
 		return nil, hostarch.NoAccess, err
 	}
-	if needPatch && !s.offrampGvisorKeepSyscallUnpatched(ac.SyscallNo()) {
+	if needPatch && !s.samoGvisorKeepSyscallUnpatched(ac.SyscallNo()) {
 		if err := s.usertrap.PatchSyscall(ctx, ac, mm); err != nil {
 			ctx.Warningf("usertrap.PatchSyscall failed; disabling further patching for this address space: %v", err)
 		}
@@ -273,7 +273,7 @@ func (*Systrap) MinUserAddress() hostarch.Addr {
 
 // New returns a new seccomp-based implementation of the platform interface.
 func New(opts platform.Options) (*Systrap, error) {
-	offrampGvisorSetDeviceFD(opts.DeviceFile)
+	samoGvisorSetDeviceFD(opts.DeviceFile)
 
 	if !disableSyscallPatching {
 		disableSyscallPatching = opts.DisableSyscallPatching
@@ -342,7 +342,7 @@ func New(opts platform.Options) (*Systrap, error) {
 
 // SupportsAddressSpaceIO implements platform.Platform.SupportsAddressSpaceIO.
 func (*Systrap) SupportsAddressSpaceIO() bool {
-	return offrampGvisorCurrentDevice() != nil
+	return samoGvisorCurrentDevice() != nil
 }
 
 // MapUnit implements platform.Platform.MapUnit.
@@ -364,7 +364,7 @@ func (p *Systrap) NewAddressSpace() (platform.AddressSpace, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := s.offrampGvisorPrepareAddressSpace(); err != nil {
+	if err := s.samoGvisorPrepareAddressSpace(); err != nil {
 		s.Release()
 		return nil, err
 	}
@@ -391,7 +391,7 @@ func (*constructor) New(opts platform.Options) (platform.Platform, error) {
 }
 
 func (*constructor) OpenDevice(devicePath string) (*fd.FD, error) {
-	return offrampGvisorOpenDevice(devicePath)
+	return samoGvisorOpenDevice(devicePath)
 }
 
 // Requirements implements platform.Constructor.Requirements().

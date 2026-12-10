@@ -34,7 +34,7 @@ import (
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 )
 
-type offrampGvisorTestMapping struct {
+type samoGvisorTestMapping struct {
 	refs         int
 	mapped       bool
 	identity     platform.PrivateFileIdentity
@@ -42,31 +42,31 @@ type offrampGvisorTestMapping struct {
 	translateErr error
 }
 
-func (i *offrampGvisorTestMapping) IncRef() {
+func (i *samoGvisorTestMapping) IncRef() {
 	i.refs++
 }
 
-func (i *offrampGvisorTestMapping) DecRef(context.Context) {
+func (i *samoGvisorTestMapping) DecRef(context.Context) {
 	i.refs--
 	if i.refs == 0 {
 		i.mapped = false
 	}
 }
 
-func (i *offrampGvisorTestMapping) InodeIdentity() platform.PrivateFileIdentity {
+func (i *samoGvisorTestMapping) InodeIdentity() platform.PrivateFileIdentity {
 	return i.identity
 }
 
-func (i *offrampGvisorTestMapping) AddMapping(context.Context, uint64, uint64, func(memmap.MappableRange, bool)) error {
+func (i *samoGvisorTestMapping) AddMapping(context.Context, uint64, uint64, func(memmap.MappableRange, bool)) error {
 	i.mapped = true
 	return nil
 }
 
-func (i *offrampGvisorTestMapping) RemoveMapping(context.Context) {
+func (i *samoGvisorTestMapping) RemoveMapping(context.Context) {
 	i.mapped = false
 }
 
-func (i *offrampGvisorTestMapping) Translate(ctx context.Context, required, optional memmap.MappableRange, at hostarch.AccessType) ([]memmap.Translation, error) {
+func (i *samoGvisorTestMapping) Translate(ctx context.Context, required, optional memmap.MappableRange, at hostarch.AccessType) ([]memmap.Translation, error) {
 	if err := memmap.CheckTranslateResult(required, optional, at, i.translations, i.translateErr); err != nil {
 		return nil, err
 	}
@@ -76,37 +76,37 @@ func (i *offrampGvisorTestMapping) Translate(ctx context.Context, required, opti
 	return i.translations, i.translateErr
 }
 
-type offrampGvisorTestFile struct {
+type samoGvisorTestFile struct {
 	memmap.DefaultMemoryType
 	memmap.NoBufferedIOFallback
 	refs int
 	fd   int
 }
 
-func (f *offrampGvisorTestFile) IncRef(memmap.FileRange, uint32) {
+func (f *samoGvisorTestFile) IncRef(memmap.FileRange, uint32) {
 	f.refs++
 }
 
-func (f *offrampGvisorTestFile) DecRef(memmap.FileRange) {
+func (f *samoGvisorTestFile) DecRef(memmap.FileRange) {
 	f.refs--
 }
 
-func (f *offrampGvisorTestFile) MapInternal(memmap.FileRange, hostarch.AccessType) (safemem.BlockSeq, error) {
+func (f *samoGvisorTestFile) MapInternal(memmap.FileRange, hostarch.AccessType) (safemem.BlockSeq, error) {
 	return safemem.BlockSeq{}, nil
 }
 
-func (f *offrampGvisorTestFile) DataFD(memmap.FileRange) (int, error) {
+func (f *samoGvisorTestFile) DataFD(memmap.FileRange) (int, error) {
 	return f.fd, nil
 }
 
-func (f *offrampGvisorTestFile) FD() int {
+func (f *samoGvisorTestFile) FD() int {
 	return f.fd
 }
 
-func TestOfframpGvisorFileTokenOwnership(t *testing.T) {
+func TestSamoGvisorFileTokenOwnership(t *testing.T) {
 	ctx := context.Background()
-	provider := &offrampGvisorTestMapping{}
-	device := &offrampGvisorDeviceState{}
+	provider := &samoGvisorTestMapping{}
+	device := &samoGvisorDeviceState{}
 
 	if err := provider.AddMapping(ctx, hostarch.PageSize, 0, nil); err != nil {
 		t.Fatalf("AddMapping: %v", err)
@@ -125,7 +125,7 @@ func TestOfframpGvisorFileTokenOwnership(t *testing.T) {
 		t.Fatalf("registry length after register = %d, want 2", got)
 	}
 
-	if err := device.releaseToken(ctx, fileToken, linux.OFFRAMP_USERSPACE_RELEASE_FILE, 1); err != nil {
+	if err := device.releaseToken(ctx, fileToken, linux.SAMO_USERSPACE_RELEASE_FILE, 1); err != nil {
 		t.Fatalf("release file token: %v", err)
 	}
 	if got := provider.refs; got != 1 {
@@ -134,7 +134,7 @@ func TestOfframpGvisorFileTokenOwnership(t *testing.T) {
 	if !provider.mapped {
 		t.Fatal("inode-owned invalidation registration ended at file release")
 	}
-	if err := device.releaseToken(ctx, inodeToken, linux.OFFRAMP_USERSPACE_RELEASE_INODE, 1); err != nil {
+	if err := device.releaseToken(ctx, inodeToken, linux.SAMO_USERSPACE_RELEASE_INODE, 1); err != nil {
 		t.Fatalf("release inode token: %v", err)
 	}
 	if got := provider.refs; got != 0 {
@@ -149,18 +149,18 @@ func TestOfframpGvisorFileTokenOwnership(t *testing.T) {
 	if got := len(device.inodes); got != 0 {
 		t.Fatalf("inode registry length after release = %d, want 0", got)
 	}
-	if err := device.releaseToken(ctx, fileToken, linux.OFFRAMP_USERSPACE_RELEASE_FILE, 1); err == nil {
+	if err := device.releaseToken(ctx, fileToken, linux.SAMO_USERSPACE_RELEASE_FILE, 1); err == nil {
 		t.Fatal("duplicate file release unexpectedly succeeded")
 	}
 }
 
-func TestOfframpGvisorInodeTokenSharedByMappable(t *testing.T) {
+func TestSamoGvisorInodeTokenSharedByMappable(t *testing.T) {
 	ctx := context.Background()
 	identity := platform.PrivateFileIdentity{DeviceID: 12, InodeID: 34}
-	first := &offrampGvisorTestMapping{identity: identity}
-	second := &offrampGvisorTestMapping{identity: identity}
-	device := &offrampGvisorDeviceState{}
-	for _, provider := range []*offrampGvisorTestMapping{first, second} {
+	first := &samoGvisorTestMapping{identity: identity}
+	second := &samoGvisorTestMapping{identity: identity}
+	device := &samoGvisorDeviceState{}
+	for _, provider := range []*samoGvisorTestMapping{first, second} {
 		if err := provider.AddMapping(ctx, hostarch.PageSize, 0, nil); err != nil {
 			t.Fatalf("AddMapping: %v", err)
 		}
@@ -181,13 +181,13 @@ func TestOfframpGvisorInodeTokenSharedByMappable(t *testing.T) {
 		t.Fatalf("inode tokens differ: %d and %d", firstInode, secondInode)
 	}
 
-	if err := device.releaseToken(ctx, firstFile, linux.OFFRAMP_USERSPACE_RELEASE_FILE, 1); err != nil {
+	if err := device.releaseToken(ctx, firstFile, linux.SAMO_USERSPACE_RELEASE_FILE, 1); err != nil {
 		t.Fatalf("release first file token: %v", err)
 	}
-	if err := device.releaseToken(ctx, secondFile, linux.OFFRAMP_USERSPACE_RELEASE_FILE, 1); err != nil {
+	if err := device.releaseToken(ctx, secondFile, linux.SAMO_USERSPACE_RELEASE_FILE, 1); err != nil {
 		t.Fatalf("release second file token: %v", err)
 	}
-	if err := device.releaseToken(ctx, firstInode, linux.OFFRAMP_USERSPACE_RELEASE_INODE, 2); err != nil {
+	if err := device.releaseToken(ctx, firstInode, linux.SAMO_USERSPACE_RELEASE_INODE, 2); err != nil {
 		t.Fatalf("release shared inode token: %v", err)
 	}
 	if first.refs != 0 || second.refs != 0 {
@@ -198,16 +198,16 @@ func TestOfframpGvisorInodeTokenSharedByMappable(t *testing.T) {
 	}
 }
 
-func TestOfframpGvisorDrainReleaseQueues(t *testing.T) {
+func TestSamoGvisorDrainReleaseQueues(t *testing.T) {
 	ctx := context.Background()
-	provider := &offrampGvisorTestMapping{}
+	provider := &samoGvisorTestMapping{}
 	const queueCount = 2
-	mapping := make([]byte, queueCount*linux.OFFRAMP_USERSPACE_RELEASE_QUEUE_STRIDE)
-	device := &offrampGvisorDeviceState{
-		tokens:         make(map[uint64]offrampGvisorToken),
+	mapping := make([]byte, queueCount*linux.SAMO_USERSPACE_RELEASE_QUEUE_STRIDE)
+	device := &samoGvisorDeviceState{
+		tokens:         make(map[uint64]samoGvisorToken),
 		releaseMapping: mapping,
 		releaseCount:   queueCount,
-		releaseStride:  linux.OFFRAMP_USERSPACE_RELEASE_QUEUE_STRIDE,
+		releaseStride:  linux.SAMO_USERSPACE_RELEASE_QUEUE_STRIDE,
 	}
 	if err := provider.AddMapping(ctx, hostarch.PageSize, 0, nil); err != nil {
 		t.Fatalf("AddMapping: %v", err)
@@ -220,14 +220,14 @@ func TestOfframpGvisorDrainReleaseQueues(t *testing.T) {
 		token uint64
 		kind  uint32
 	}{
-		{token: fileToken, kind: linux.OFFRAMP_USERSPACE_RELEASE_FILE},
-		{token: inodeToken, kind: linux.OFFRAMP_USERSPACE_RELEASE_INODE},
+		{token: fileToken, kind: linux.SAMO_USERSPACE_RELEASE_FILE},
+		{token: inodeToken, kind: linux.SAMO_USERSPACE_RELEASE_INODE},
 	}
 	for queue, token := range tokens {
-		offset := queue * linux.OFFRAMP_USERSPACE_RELEASE_QUEUE_STRIDE
-		ring := (*linux.OfframpUserspaceReleaseRing)(
+		offset := queue * linux.SAMO_USERSPACE_RELEASE_QUEUE_STRIDE
+		ring := (*linux.SamoUserspaceReleaseRing)(
 			unsafe.Pointer(&mapping[offset]))
-		ring.Records[0] = linux.OfframpUserspaceReleaseRecord{
+		ring.Records[0] = linux.SamoUserspaceReleaseRecord{
 			Token: token.token,
 			Count: 1,
 			Type:  token.kind,
@@ -245,8 +245,8 @@ func TestOfframpGvisorDrainReleaseQueues(t *testing.T) {
 		t.Fatalf("registry length after drain = %d, want 0", got)
 	}
 	for queue := range tokens {
-		offset := queue * linux.OFFRAMP_USERSPACE_RELEASE_QUEUE_STRIDE
-		ring := (*linux.OfframpUserspaceReleaseRing)(
+		offset := queue * linux.SAMO_USERSPACE_RELEASE_QUEUE_STRIDE
+		ring := (*linux.SamoUserspaceReleaseRing)(
 			unsafe.Pointer(&mapping[offset]))
 		if got := atomic.LoadUint32(&ring.Head); got != 1 {
 			t.Errorf("queue %d head after drain = %d, want 1", queue, got)
@@ -254,13 +254,13 @@ func TestOfframpGvisorDrainReleaseQueues(t *testing.T) {
 	}
 }
 
-func TestOfframpGvisorNotifyReleaseDrainOnlyWhenPending(t *testing.T) {
+func TestSamoGvisorNotifyReleaseDrainOnlyWhenPending(t *testing.T) {
 	const queueCount = 2
-	mapping := make([]byte, queueCount*linux.OFFRAMP_USERSPACE_RELEASE_QUEUE_STRIDE)
-	device := &offrampGvisorDeviceState{
+	mapping := make([]byte, queueCount*linux.SAMO_USERSPACE_RELEASE_QUEUE_STRIDE)
+	device := &samoGvisorDeviceState{
 		releaseMapping: mapping,
 		releaseCount:   queueCount,
-		releaseStride:  linux.OFFRAMP_USERSPACE_RELEASE_QUEUE_STRIDE,
+		releaseStride:  linux.SAMO_USERSPACE_RELEASE_QUEUE_STRIDE,
 		releaseWake:    make(chan struct{}, 1),
 	}
 
@@ -271,8 +271,8 @@ func TestOfframpGvisorNotifyReleaseDrainOnlyWhenPending(t *testing.T) {
 	default:
 	}
 
-	ring := (*linux.OfframpUserspaceReleaseRing)(unsafe.Pointer(
-		&mapping[linux.OFFRAMP_USERSPACE_RELEASE_QUEUE_STRIDE]))
+	ring := (*linux.SamoUserspaceReleaseRing)(unsafe.Pointer(
+		&mapping[linux.SAMO_USERSPACE_RELEASE_QUEUE_STRIDE]))
 	atomic.StoreUint32(&ring.Tail, 1)
 	device.notifyReleaseDrain()
 	select {
@@ -282,15 +282,15 @@ func TestOfframpGvisorNotifyReleaseDrainOnlyWhenPending(t *testing.T) {
 	}
 }
 
-func TestOfframpGvisorTranslateFilePages(t *testing.T) {
+func TestSamoGvisorTranslateFilePages(t *testing.T) {
 	const (
 		guestOffset = uint64(0x2000)
 		hostOffset  = uint64(0x12000)
 		pageCount   = uint32(3)
 		hostFD      = 37
 	)
-	file := &offrampGvisorTestFile{fd: hostFD}
-	provider := &offrampGvisorTestMapping{
+	file := &samoGvisorTestFile{fd: hostFD}
+	provider := &samoGvisorTestMapping{
 		mapped: true,
 		translations: []memmap.Translation{{
 			Source: memmap.MappableRange{
@@ -302,11 +302,11 @@ func TestOfframpGvisorTranslateFilePages(t *testing.T) {
 			Perms:  hostarch.AnyAccess,
 		}},
 	}
-	pages, refs, err := offrampGvisorTranslateFilePages(
+	pages, refs, err := samoGvisorTranslateFilePages(
 		context.Background(), provider, guestOffset, pageCount,
 		hostarch.AccessType{Write: true})
 	if err != nil {
-		t.Fatalf("offrampGvisorTranslateFilePages: %v", err)
+		t.Fatalf("samoGvisorTranslateFilePages: %v", err)
 	}
 	if got := len(pages); got != int(pageCount) {
 		t.Fatalf("translated pages = %d, want %d", got, pageCount)
@@ -323,13 +323,13 @@ func TestOfframpGvisorTranslateFilePages(t *testing.T) {
 	if file.refs != 1 {
 		t.Fatalf("translated file refs = %d, want 1", file.refs)
 	}
-	offrampGvisorReleaseFileRanges(refs)
+	samoGvisorReleaseFileRanges(refs)
 	if file.refs != 0 {
 		t.Fatalf("file refs after release = %d, want 0", file.refs)
 	}
 }
 
-func TestOfframpGvisorContainsUserMem(t *testing.T) {
+func TestSamoGvisorContainsUserMem(t *testing.T) {
 	tests := []struct {
 		name   string
 		addr   uint64
@@ -337,29 +337,29 @@ func TestOfframpGvisorContainsUserMem(t *testing.T) {
 		want   bool
 	}{
 		{name: "empty below range", addr: 0, length: 0, want: true},
-		{name: "first byte", addr: linux.OFFRAMP_USERSPACE_VMAR_START, length: 1, want: true},
-		{name: "last byte", addr: linux.OFFRAMP_USERSPACE_VMAR_END - 1, length: 1, want: true},
-		{name: "entire range", addr: linux.OFFRAMP_USERSPACE_VMAR_START, length: linux.OFFRAMP_USERSPACE_VMAR_END - linux.OFFRAMP_USERSPACE_VMAR_START, want: true},
-		{name: "below range", addr: linux.OFFRAMP_USERSPACE_VMAR_START - 1, length: 1, want: false},
-		{name: "crosses start", addr: linux.OFFRAMP_USERSPACE_VMAR_START - 1, length: 2, want: false},
-		{name: "at end", addr: linux.OFFRAMP_USERSPACE_VMAR_END, length: 1, want: false},
-		{name: "crosses end", addr: linux.OFFRAMP_USERSPACE_VMAR_END - 1, length: 2, want: false},
+		{name: "first byte", addr: linux.SAMO_USERSPACE_VMAR_START, length: 1, want: true},
+		{name: "last byte", addr: linux.SAMO_USERSPACE_VMAR_END - 1, length: 1, want: true},
+		{name: "entire range", addr: linux.SAMO_USERSPACE_VMAR_START, length: linux.SAMO_USERSPACE_VMAR_END - linux.SAMO_USERSPACE_VMAR_START, want: true},
+		{name: "below range", addr: linux.SAMO_USERSPACE_VMAR_START - 1, length: 1, want: false},
+		{name: "crosses start", addr: linux.SAMO_USERSPACE_VMAR_START - 1, length: 2, want: false},
+		{name: "at end", addr: linux.SAMO_USERSPACE_VMAR_END, length: 1, want: false},
+		{name: "crosses end", addr: linux.SAMO_USERSPACE_VMAR_END - 1, length: 2, want: false},
 		{name: "overflow", addr: math.MaxUint64 - 1, length: 4, want: false},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := offrampGvisorContainsUserMem(hostarch.Addr(test.addr), test.length); got != test.want {
-				t.Fatalf("offrampGvisorContainsUserMem(%#x, %#x) = %t, want %t", test.addr, test.length, got, test.want)
+			if got := samoGvisorContainsUserMem(hostarch.Addr(test.addr), test.length); got != test.want {
+				t.Fatalf("samoGvisorContainsUserMem(%#x, %#x) = %t, want %t", test.addr, test.length, got, test.want)
 			}
 		})
 	}
 }
 
-func TestOfframpGvisorNativeUnmapRanges(t *testing.T) {
+func TestSamoGvisorNativeUnmapRanges(t *testing.T) {
 	const (
-		start = hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
-		end   = hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_END)
+		start = hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
+		end   = hostarch.Addr(linux.SAMO_USERSPACE_VMAR_END)
 	)
 	tests := []struct {
 		name string
@@ -377,32 +377,32 @@ func TestOfframpGvisorNativeUnmapRanges(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			if got := offrampGvisorNativeUnmapRanges(test.ar, true); got != test.want {
+			if got := samoGvisorNativeUnmapRanges(test.ar, true); got != test.want {
 				t.Fatalf("reserved unmap(%v) = %v, want %v", test.ar, got, test.want)
 			}
-			if got := offrampGvisorNativeUnmapRanges(test.ar, false); got != [2]hostarch.AddrRange{test.ar} {
+			if got := samoGvisorNativeUnmapRanges(test.ar, false); got != [2]hostarch.AddrRange{test.ar} {
 				t.Fatalf("unreserved unmap changed range: %v", got)
 			}
 		})
 	}
 }
 
-func TestOfframpGvisorUnmapPreservesReservation(t *testing.T) {
+func TestSamoGvisorUnmapPreservesReservation(t *testing.T) {
 	// A reservation may survive a failed INIT without an AS FD. No syscall
 	// thread is needed: Unmap must not submit any part of this sealed interval
-	// to the Host, independently of whether OFFRAMP is currently active.
+	// to the Host, independently of whether SAMO is currently active.
 	for _, asfd := range []int32{-1, 42} {
-		s := subprocess{offrampGvisorReserved: true, offrampGvisorTGID: 1, offrampGvisorASFD: asfd}
-		s.Unmap(hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START),
-			linux.OFFRAMP_USERSPACE_VMAR_END-linux.OFFRAMP_USERSPACE_VMAR_START)
-		s.Unmap(hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START+hostarch.PageSize), hostarch.PageSize)
+		s := subprocess{samoGvisorReserved: true, samoGvisorTGID: 1, samoGvisorASFD: asfd}
+		s.Unmap(hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START),
+			linux.SAMO_USERSPACE_VMAR_END-linux.SAMO_USERSPACE_VMAR_START)
+		s.Unmap(hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START+hostarch.PageSize), hostarch.PageSize)
 	}
 }
 
-func TestOfframpGvisorAddressSpaceIOApplicablePrefix(t *testing.T) {
+func TestSamoGvisorAddressSpaceIOApplicablePrefix(t *testing.T) {
 	const (
-		start = hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
-		end   = hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_END)
+		start = hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
+		end   = hostarch.Addr(linux.SAMO_USERSPACE_VMAR_END)
 	)
 	tests := []struct {
 		name           string
@@ -417,7 +417,7 @@ func TestOfframpGvisorAddressSpaceIOApplicablePrefix(t *testing.T) {
 		{name: "above range", ar: hostarch.AddrRange{Start: end, End: end + 1}, wantLength: 1},
 	}
 
-	s := subprocess{offrampGvisorTGID: 1, offrampGvisorASFD: 1}
+	s := subprocess{samoGvisorTGID: 1, samoGvisorASFD: 1}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			gotLength, gotApplicable := s.AddressSpaceIOApplicablePrefix(test.ar)
@@ -427,16 +427,16 @@ func TestOfframpGvisorAddressSpaceIOApplicablePrefix(t *testing.T) {
 		})
 	}
 
-	inactive := subprocess{offrampGvisorASFD: -1}
+	inactive := subprocess{samoGvisorASFD: -1}
 	ar := hostarch.AddrRange{Start: start, End: start + 1}
 	if gotLength, gotApplicable := inactive.AddressSpaceIOApplicablePrefix(ar); gotLength != ar.Length() || gotApplicable {
 		t.Fatalf("inactive AddressSpaceIOApplicablePrefix(%v) = (%d, %t), want (%d, false)", ar, gotLength, gotApplicable, ar.Length())
 	}
 }
 
-func TestOfframpGvisorKeepSyscallUnpatched(t *testing.T) {
-	inactive := subprocess{offrampGvisorASFD: -1}
-	active := subprocess{offrampGvisorTGID: 1, offrampGvisorASFD: 1}
+func TestSamoGvisorKeepSyscallUnpatched(t *testing.T) {
+	inactive := subprocess{samoGvisorASFD: -1}
+	active := subprocess{samoGvisorTGID: 1, samoGvisorASFD: 1}
 	for _, sysno := range []uintptr{
 		unix.SYS_MMAP,
 		unix.SYS_MUNMAP,
@@ -444,11 +444,11 @@ func TestOfframpGvisorKeepSyscallUnpatched(t *testing.T) {
 		unix.SYS_BRK,
 		unix.SYS_MADVISE,
 	} {
-		if inactive.offrampGvisorKeepSyscallUnpatched(sysno) {
-			t.Errorf("inactive OFFRAMP subprocess kept memory syscall %d unpatched", sysno)
+		if inactive.samoGvisorKeepSyscallUnpatched(sysno) {
+			t.Errorf("inactive SAMO subprocess kept memory syscall %d unpatched", sysno)
 		}
-		if !active.offrampGvisorKeepSyscallUnpatched(sysno) {
-			t.Errorf("active OFFRAMP subprocess allowed memory syscall %d to be patched", sysno)
+		if !active.samoGvisorKeepSyscallUnpatched(sysno) {
+			t.Errorf("active SAMO subprocess allowed memory syscall %d to be patched", sysno)
 		}
 	}
 	for _, sysno := range []uintptr{
@@ -457,62 +457,62 @@ func TestOfframpGvisorKeepSyscallUnpatched(t *testing.T) {
 		unix.SYS_FUTEX,
 		unix.SYS_GETPID,
 	} {
-		if active.offrampGvisorKeepSyscallUnpatched(sysno) {
-			t.Errorf("active OFFRAMP subprocess kept non-memory syscall %d unpatched", sysno)
+		if active.samoGvisorKeepSyscallUnpatched(sysno) {
+			t.Errorf("active SAMO subprocess kept non-memory syscall %d unpatched", sysno)
 		}
 	}
 }
 
-func TestOfframpGvisorUserMemResult(t *testing.T) {
-	const addr = hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
+func TestSamoGvisorUserMemResult(t *testing.T) {
+	const addr = hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
 
-	if done, err := offrampGvisorUserMemResult(addr, 8192, 8192, 0); err != nil || done != 8192 {
+	if done, err := samoGvisorUserMemResult(addr, 8192, 8192, 0); err != nil || done != 8192 {
 		t.Fatalf("full result = (%d, %v), want (8192, nil)", done, err)
 	}
-	if done, err := offrampGvisorUserMemResult(addr, 8192, 4096, 0); err == nil || done != 4096 {
+	if done, err := samoGvisorUserMemResult(addr, 8192, 4096, 0); err == nil || done != 4096 {
 		t.Fatalf("short success = (%d, %v), want (4096, error)", done, err)
 	}
-	if done, err := offrampGvisorUserMemResult(addr, 8192, 4096, -int32(unix.EFAULT)); done != 4096 {
+	if done, err := samoGvisorUserMemResult(addr, 8192, 4096, -int32(unix.EFAULT)); done != 4096 {
 		t.Fatalf("partial fault progress = %d, want 4096", done)
 	} else if fault, ok := err.(platform.SegmentationFault); !ok {
 		t.Fatalf("partial fault error = %T(%v), want platform.SegmentationFault", err, err)
 	} else if want := addr + 4096; fault.Addr != want {
 		t.Fatalf("partial fault address = %#x, want %#x", fault.Addr, want)
 	}
-	if done, err := offrampGvisorUserMemResult(addr, 8192, 8193, 0); err == nil || done != 0 {
+	if done, err := samoGvisorUserMemResult(addr, 8192, 8193, 0); err == nil || done != 0 {
 		t.Fatalf("invalid progress = (%d, %v), want (0, error)", done, err)
 	}
 }
 
-func TestOfframpGvisorRingABILayout(t *testing.T) {
+func TestSamoGvisorRingABILayout(t *testing.T) {
 	for name, size := range map[string]struct{ got, want uintptr }{
-		"access":        {unsafe.Sizeof(linux.OfframpUserspaceAccess{}), 40},
-		"atomic":        {unsafe.Sizeof(linux.OfframpUserspaceAtomicU32{}), 32},
-		"probe":         {unsafe.Sizeof(linux.OfframpUserspaceProbeUser{}), 32},
-		"alias resolve": {unsafe.Sizeof(linux.OfframpUserspaceHotAliasResolve{}), 32},
+		"access":        {unsafe.Sizeof(linux.SamoUserspaceAccess{}), 40},
+		"atomic":        {unsafe.Sizeof(linux.SamoUserspaceAtomicU32{}), 32},
+		"probe":         {unsafe.Sizeof(linux.SamoUserspaceProbeUser{}), 32},
+		"alias resolve": {unsafe.Sizeof(linux.SamoUserspaceHotAliasResolve{}), 32},
 	} {
 		if size.got != size.want {
 			t.Errorf("%s size = %d, want %d", name, size.got, size.want)
 		}
 	}
-	key := linux.OfframpUserspaceFutexKey{}
+	key := linux.SamoUserspaceFutexKey{}
 	if unsafe.Sizeof(key) != 24 || key.SizeBytes() != 24 ||
 		unsafe.Offsetof(key.Access) != 8 || unsafe.Offsetof(key.Key) != 16 ||
-		linux.OFFRAMP_USERSPACE_ENABLE_SHARED != 0x480f ||
-		linux.OFFRAMP_USERSPACE_FUTEX_KEY != 0xc0184810 {
+		linux.SAMO_USERSPACE_ENABLE_SHARED != 0x480f ||
+		linux.SAMO_USERSPACE_FUTEX_KEY != 0xc0184810 {
 		t.Fatalf("shared futex UAPI layout/ioctl mismatch: %+v", key)
 	}
-	setup := linux.OfframpUserspaceRingSetup{}
+	setup := linux.SamoUserspaceRingSetup{}
 	if got, want := unsafe.Sizeof(setup), uintptr(16); got != want {
-		t.Fatalf("sizeof(OfframpUserspaceRingSetup) = %d, want %d", got, want)
+		t.Fatalf("sizeof(SamoUserspaceRingSetup) = %d, want %d", got, want)
 	}
 	if got, want := unsafe.Offsetof(setup.MmapOffset), uintptr(8); got != want {
-		t.Fatalf("offsetof(OfframpUserspaceRingSetup.MmapOffset) = %d, want %d", got, want)
+		t.Fatalf("offsetof(SamoUserspaceRingSetup.MmapOffset) = %d, want %d", got, want)
 	}
 
-	descriptor := linux.OfframpUserspaceRingDescriptor{}
+	descriptor := linux.SamoUserspaceRingDescriptor{}
 	if got, want := unsafe.Sizeof(descriptor), uintptr(64); got != want {
-		t.Fatalf("sizeof(OfframpUserspaceRingDescriptor) = %d, want %d", got, want)
+		t.Fatalf("sizeof(SamoUserspaceRingDescriptor) = %d, want %d", got, want)
 	}
 	for name, got := range map[string]uintptr{
 		"Addr":   unsafe.Offsetof(descriptor.Addr),
@@ -524,122 +524,122 @@ func TestOfframpGvisorRingABILayout(t *testing.T) {
 	} {
 		want := map[string]uintptr{"Addr": 0, "Len": 8, "Op": 12, "Flags": 14, "Done": 16, "Result": 20}[name]
 		if got != want {
-			t.Errorf("offsetof(OfframpUserspaceRingDescriptor.%s) = %d, want %d", name, got, want)
+			t.Errorf("offsetof(SamoUserspaceRingDescriptor.%s) = %d, want %d", name, got, want)
 		}
 	}
 
-	enter := linux.OfframpUserspaceRingEnter{}
+	enter := linux.SamoUserspaceRingEnter{}
 	if got, want := unsafe.Sizeof(enter), uintptr(16); got != want {
-		t.Fatalf("sizeof(OfframpUserspaceRingEnter) = %d, want %d", got, want)
+		t.Fatalf("sizeof(SamoUserspaceRingEnter) = %d, want %d", got, want)
 	}
 	if got, want := unsafe.Offsetof(enter.Reserved), uintptr(12); got != want {
-		t.Fatalf("offsetof(OfframpUserspaceRingEnter.Reserved) = %d, want %d", got, want)
+		t.Fatalf("offsetof(SamoUserspaceRingEnter.Reserved) = %d, want %d", got, want)
 	}
 
-	alloc := linux.OfframpUserspaceInitMM{}
+	alloc := linux.SamoUserspaceInitMM{}
 	if got, want := unsafe.Sizeof(alloc), uintptr(8); got != want {
-		t.Fatalf("sizeof(OfframpUserspaceInitMM) = %d, want %d", got, want)
+		t.Fatalf("sizeof(SamoUserspaceInitMM) = %d, want %d", got, want)
 	}
 	if got, want := unsafe.Offsetof(alloc.TargetTGID), uintptr(0); got != want {
-		t.Fatalf("offsetof(OfframpUserspaceInitMM.TargetTGID) = %d, want %d", got, want)
+		t.Fatalf("offsetof(SamoUserspaceInitMM.TargetTGID) = %d, want %d", got, want)
 	}
 
-	fork := linux.OfframpUserspaceForkIntoMM{}
+	fork := linux.SamoUserspaceForkIntoMM{}
 	if got, want := unsafe.Sizeof(fork), uintptr(8); got != want {
-		t.Fatalf("sizeof(OfframpUserspaceForkIntoMM) = %d, want %d", got, want)
+		t.Fatalf("sizeof(SamoUserspaceForkIntoMM) = %d, want %d", got, want)
 	}
 	if got, want := unsafe.Offsetof(fork.Reserved), uintptr(4); got != want {
-		t.Fatalf("offsetof(OfframpUserspaceForkIntoMM.Reserved) = %d, want %d", got, want)
+		t.Fatalf("offsetof(SamoUserspaceForkIntoMM.Reserved) = %d, want %d", got, want)
 	}
-	if got, want := unsafe.Sizeof(linux.OfframpUserspaceMapFile{}), uintptr(80); got != want {
-		t.Fatalf("sizeof(OfframpUserspaceMapFile) = %d, want %d", got, want)
+	if got, want := unsafe.Sizeof(linux.SamoUserspaceMapFile{}), uintptr(80); got != want {
+		t.Fatalf("sizeof(SamoUserspaceMapFile) = %d, want %d", got, want)
 	}
-	filePage := linux.OfframpUserspaceFilePage{}
+	filePage := linux.SamoUserspaceFilePage{}
 	if got, want := unsafe.Sizeof(filePage), uintptr(16); got != want {
-		t.Fatalf("sizeof(OfframpUserspaceFilePage) = %d, want %d", got, want)
+		t.Fatalf("sizeof(SamoUserspaceFilePage) = %d, want %d", got, want)
 	}
 	if got, want := unsafe.Offsetof(filePage.HostOffset), uintptr(8); got != want {
-		t.Fatalf("offsetof(OfframpUserspaceFilePage.HostOffset) = %d, want %d", got, want)
+		t.Fatalf("offsetof(SamoUserspaceFilePage.HostOffset) = %d, want %d", got, want)
 	}
-	fileFault := linux.OfframpUserspaceFileFault{}
-	invalidate := linux.OfframpUserspaceFileInvalidate{}
+	fileFault := linux.SamoUserspaceFileFault{}
+	invalidate := linux.SamoUserspaceFileInvalidate{}
 	if got, want := unsafe.Sizeof(invalidate), uintptr(40); got != want {
-		t.Fatalf("sizeof(OfframpUserspaceFileInvalidate) = %d, want %d", got, want)
+		t.Fatalf("sizeof(SamoUserspaceFileInvalidate) = %d, want %d", got, want)
 	}
 	if got, want := unsafe.Offsetof(invalidate.Ticket), uintptr(24); got != want {
-		t.Fatalf("offsetof(OfframpUserspaceFileInvalidate.Ticket) = %d, want %d", got, want)
+		t.Fatalf("offsetof(SamoUserspaceFileInvalidate.Ticket) = %d, want %d", got, want)
 	}
 	if got, want := unsafe.Sizeof(fileFault), uintptr(320); got != want {
-		t.Fatalf("sizeof(OfframpUserspaceFileFault) = %d, want %d", got, want)
+		t.Fatalf("sizeof(SamoUserspaceFileFault) = %d, want %d", got, want)
 	}
 	if got, want := unsafe.Offsetof(fileFault.PageSource), uintptr(44); got != want {
-		t.Fatalf("offsetof(OfframpUserspaceFileFault.PageSource) = %d, want %d", got, want)
+		t.Fatalf("offsetof(SamoUserspaceFileFault.PageSource) = %d, want %d", got, want)
 	}
 	if got, want := unsafe.Offsetof(fileFault.CookieInstance), uintptr(304); got != want {
-		t.Fatalf("offsetof(OfframpUserspaceFileFault.CookieInstance) = %d, want %d", got, want)
+		t.Fatalf("offsetof(SamoUserspaceFileFault.CookieInstance) = %d, want %d", got, want)
 	}
-	releaseRing := linux.OfframpUserspaceReleaseRing{}
+	releaseRing := linux.SamoUserspaceReleaseRing{}
 	if got, want := unsafe.Sizeof(releaseRing), uintptr(1664); got != want {
-		t.Fatalf("sizeof(OfframpUserspaceReleaseRing) = %d, want %d", got, want)
+		t.Fatalf("sizeof(SamoUserspaceReleaseRing) = %d, want %d", got, want)
 	}
 	if got, want := unsafe.Offsetof(releaseRing.Tail), uintptr(64); got != want {
-		t.Fatalf("offsetof(OfframpUserspaceReleaseRing.Tail) = %d, want %d", got, want)
+		t.Fatalf("offsetof(SamoUserspaceReleaseRing.Tail) = %d, want %d", got, want)
 	}
 	if got, want := unsafe.Offsetof(releaseRing.Records), uintptr(128); got != want {
-		t.Fatalf("offsetof(OfframpUserspaceReleaseRing.Records) = %d, want %d", got, want)
+		t.Fatalf("offsetof(SamoUserspaceReleaseRing.Records) = %d, want %d", got, want)
 	}
-	if got, want := unsafe.Sizeof(linux.OfframpUserspaceReleaseSetup{}), uintptr(24); got != want {
-		t.Fatalf("sizeof(OfframpUserspaceReleaseSetup) = %d, want %d", got, want)
+	if got, want := unsafe.Sizeof(linux.SamoUserspaceReleaseSetup{}), uintptr(24); got != want {
+		t.Fatalf("sizeof(SamoUserspaceReleaseSetup) = %d, want %d", got, want)
 	}
 }
 
-func TestOfframpGvisorHotAliasMmapABI(t *testing.T) {
-	if linux.OFFRAMP_USERSPACE_HOT_ALIAS_PROTOCOL != 6 ||
-		linux.OFFRAMP_USERSPACE_HOT_ALIAS_MMAP_OFFSET != 6*4096 {
+func TestSamoGvisorHotAliasMmapABI(t *testing.T) {
+	if linux.SAMO_USERSPACE_HOT_ALIAS_PROTOCOL != 6 ||
+		linux.SAMO_USERSPACE_HOT_ALIAS_MMAP_OFFSET != 6*4096 {
 		t.Fatal("alias mmap protocol/offset does not match Host UAPI")
 	}
-	if unsafe.Sizeof(linux.OfframpUserspaceHotAliasDescriptor{}) != 80 ||
-		unsafe.Sizeof(linux.OfframpUserspaceHotAliasReader{}) != 8 ||
-		linux.OFFRAMP_USERSPACE_RESOLVE_HOT_ALIAS != 0xc020480e {
+	if unsafe.Sizeof(linux.SamoUserspaceHotAliasDescriptor{}) != 80 ||
+		unsafe.Sizeof(linux.SamoUserspaceHotAliasReader{}) != 8 ||
+		linux.SAMO_USERSPACE_RESOLVE_HOT_ALIAS != 0xc020480e {
 		t.Fatal("alias descriptor/reader/resolve ABI does not match Host UAPI")
 	}
 }
 
-func TestOfframpGvisorRingTransferThreshold(t *testing.T) {
+func TestSamoGvisorRingTransferThreshold(t *testing.T) {
 	for _, test := range []struct {
 		length int
 		want   bool
 	}{
 		{length: 0, want: false},
 		{length: 4, want: false},
-		{length: offrampGvisorRingMinBytes - 1, want: false},
-		{length: offrampGvisorRingMinBytes, want: true},
-		{length: offrampGvisorRingSlotBytes, want: true},
+		{length: samoGvisorRingMinBytes - 1, want: false},
+		{length: samoGvisorRingMinBytes, want: true},
+		{length: samoGvisorRingSlotBytes, want: true},
 	} {
-		if got := offrampGvisorUseRing(test.length); got != test.want {
-			t.Errorf("offrampGvisorUseRing(%d) = %t, want %t", test.length, got, test.want)
+		if got := samoGvisorUseRing(test.length); got != test.want {
+			t.Errorf("samoGvisorUseRing(%d) = %t, want %t", test.length, got, test.want)
 		}
 	}
 }
 
-func newTestOfframpGvisorRingLane() *offrampGvisorRingLane {
-	mapping := make([]byte, offrampGvisorRingMapSize)
-	return &offrampGvisorRingLane{ringID: 17, mapping: mapping}
+func newTestSamoGvisorRingLane() *samoGvisorRingLane {
+	mapping := make([]byte, samoGvisorRingMapSize)
+	return &samoGvisorRingLane{ringID: 17, mapping: mapping}
 }
 
-func newTestOfframpGvisorRingPool(lanes ...*offrampGvisorRingLane) *offrampGvisorRingPool {
-	return newOfframpGvisorRingPool(lanes)
+func newTestSamoGvisorRingPool(lanes ...*samoGvisorRingLane) *samoGvisorRingPool {
+	return newSamoGvisorRingPool(lanes)
 }
 
-func TestOfframpGvisorRingPoolLeasesLanesIndependently(t *testing.T) {
-	lanes := make([]*offrampGvisorRingLane, 4)
+func TestSamoGvisorRingPoolLeasesLanesIndependently(t *testing.T) {
+	lanes := make([]*samoGvisorRingLane, 4)
 	for i := range lanes {
-		lanes[i] = newTestOfframpGvisorRingLane()
+		lanes[i] = newTestSamoGvisorRingLane()
 	}
-	pool := newOfframpGvisorRingPool(lanes)
-	leased := make(map[*offrampGvisorRingLane]struct{}, len(lanes))
+	pool := newSamoGvisorRingPool(lanes)
+	leased := make(map[*samoGvisorRingLane]struct{}, len(lanes))
 	for range lanes {
-		lane := pool.tryAcquire(7, hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START))
+		lane := pool.tryAcquire(7, hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START))
 		if lane == nil {
 			t.Fatal("ring pool ran out before every lane was leased")
 		}
@@ -648,7 +648,7 @@ func TestOfframpGvisorRingPoolLeasesLanesIndependently(t *testing.T) {
 		}
 		leased[lane] = struct{}{}
 	}
-	if lane := pool.tryAcquire(7, hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)); lane != nil {
+	if lane := pool.tryAcquire(7, hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)); lane != nil {
 		t.Fatalf("fully leased ring pool returned lane %p", lane)
 	}
 	for lane := range leased {
@@ -656,27 +656,27 @@ func TestOfframpGvisorRingPoolLeasesLanesIndependently(t *testing.T) {
 	}
 }
 
-func TestOfframpGvisorRingReadBatches(t *testing.T) {
-	lane := newTestOfframpGvisorRingLane()
+func TestSamoGvisorRingReadBatches(t *testing.T) {
+	lane := newTestSamoGvisorRingLane()
 	const (
 		asFD = int32(23)
-		base = hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
+		base = hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
 	)
-	dst := make([]byte, offrampGvisorRingBatchBytes+123)
+	dst := make([]byte, samoGvisorRingBatchBytes+123)
 	enterCalls := 0
 	totalDescriptors := 0
-	n, err := lane.transfer(asFD, base, dst, linux.OFFRAMP_USERSPACE_RING_OP_READ,
-		func(gotFD int32, enter *linux.OfframpUserspaceRingEnter) unix.Errno {
+	n, err := lane.transfer(asFD, base, dst, linux.SAMO_USERSPACE_RING_OP_READ,
+		func(gotFD int32, enter *linux.SamoUserspaceRingEnter) unix.Errno {
 			enterCalls++
 			if gotFD != asFD || enter.RingID != lane.ringID || enter.Reserved != 0 {
 				t.Errorf("ENTER = (fd:%d, %+v), want fd:%d ring:%d", gotFD, *enter, asFD, lane.ringID)
 			}
-			if enter.Count == 0 || enter.Count > offrampGvisorRingEntries {
-				t.Fatalf("ENTER count = %d, want 1..%d", enter.Count, offrampGvisorRingEntries)
+			if enter.Count == 0 || enter.Count > samoGvisorRingEntries {
+				t.Fatalf("ENTER count = %d, want 1..%d", enter.Count, samoGvisorRingEntries)
 			}
 			for i := 0; i < int(enter.Count); i++ {
 				descriptor := lane.descriptor(i)
-				if descriptor.Op != linux.OFFRAMP_USERSPACE_RING_OP_READ || descriptor.Flags != 0 {
+				if descriptor.Op != linux.SAMO_USERSPACE_RING_OP_READ || descriptor.Flags != 0 {
 					t.Errorf("descriptor %d = %+v, want READ with zero flags", i, *descriptor)
 				}
 				value := byte(totalDescriptors + i + 1)
@@ -696,32 +696,32 @@ func TestOfframpGvisorRingReadBatches(t *testing.T) {
 		t.Fatalf("ring read used %d ENTERs/%d descriptors, want 2/9", enterCalls, totalDescriptors)
 	}
 	for i := 0; i < 9; i++ {
-		offset := i * offrampGvisorRingSlotBytes
+		offset := i * samoGvisorRingSlotBytes
 		if got, want := dst[offset], byte(i+1); got != want {
 			t.Errorf("dst[%d] = %d, want %d", offset, got, want)
 		}
 	}
 }
 
-func TestOfframpGvisorRingWriteAndPartialRead(t *testing.T) {
-	const base = hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
+func TestSamoGvisorRingWriteAndPartialRead(t *testing.T) {
+	const base = hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
 
 	t.Run("write", func(t *testing.T) {
-		lane := newTestOfframpGvisorRingLane()
-		src := make([]byte, offrampGvisorRingBatchBytes+2*offrampGvisorRingSlotBytes+17)
+		lane := newTestSamoGvisorRingLane()
+		src := make([]byte, samoGvisorRingBatchBytes+2*samoGvisorRingSlotBytes+17)
 		for i := range src {
 			src[i] = byte(i)
 		}
 		enterCalls := 0
 		offset := 0
-		n, err := lane.transfer(3, base, src, linux.OFFRAMP_USERSPACE_RING_OP_WRITE,
-			func(_ int32, enter *linux.OfframpUserspaceRingEnter) unix.Errno {
+		n, err := lane.transfer(3, base, src, linux.SAMO_USERSPACE_RING_OP_WRITE,
+			func(_ int32, enter *linux.SamoUserspaceRingEnter) unix.Errno {
 				enterCalls++
 				for i := 0; i < int(enter.Count); i++ {
 					descriptor := lane.descriptor(i)
 					length := int(descriptor.Len)
 					if descriptor.Addr != uint64(base+hostarch.Addr(offset)) ||
-						descriptor.Op != linux.OFFRAMP_USERSPACE_RING_OP_WRITE ||
+						descriptor.Op != linux.SAMO_USERSPACE_RING_OP_WRITE ||
 						!bytes.Equal(lane.data(i, length), src[offset:offset+length]) {
 						t.Errorf("descriptor %d did not contain the expected WRITE payload", i)
 					}
@@ -740,16 +740,16 @@ func TestOfframpGvisorRingWriteAndPartialRead(t *testing.T) {
 	})
 
 	t.Run("partial read", func(t *testing.T) {
-		lane := newTestOfframpGvisorRingLane()
-		dst := bytes.Repeat([]byte{0xcc}, 3*offrampGvisorRingSlotBytes)
+		lane := newTestSamoGvisorRingLane()
+		dst := bytes.Repeat([]byte{0xcc}, 3*samoGvisorRingSlotBytes)
 		const partial = 37
-		n, err := lane.transfer(3, base, dst, linux.OFFRAMP_USERSPACE_RING_OP_READ,
-			func(_ int32, enter *linux.OfframpUserspaceRingEnter) unix.Errno {
+		n, err := lane.transfer(3, base, dst, linux.SAMO_USERSPACE_RING_OP_READ,
+			func(_ int32, enter *linux.SamoUserspaceRingEnter) unix.Errno {
 				if enter.Count != 3 {
 					t.Fatalf("ENTER count = %d, want 3", enter.Count)
 				}
-				for i := range lane.data(0, offrampGvisorRingSlotBytes) {
-					lane.data(0, offrampGvisorRingSlotBytes)[i] = 0x11
+				for i := range lane.data(0, samoGvisorRingSlotBytes) {
+					lane.data(0, samoGvisorRingSlotBytes)[i] = 0x11
 				}
 				lane.descriptor(0).Done = lane.descriptor(0).Len
 				for i := range lane.data(1, partial) {
@@ -761,7 +761,7 @@ func TestOfframpGvisorRingWriteAndPartialRead(t *testing.T) {
 				lane.descriptor(2).Result = -int32(unix.ECANCELED)
 				return 0
 			})
-		if want := offrampGvisorRingSlotBytes + partial; n != want {
+		if want := samoGvisorRingSlotBytes + partial; n != want {
 			t.Fatalf("partial ring read progress = %d, want %d", n, want)
 		}
 		fault, ok := err.(platform.SegmentationFault)
@@ -771,17 +771,17 @@ func TestOfframpGvisorRingWriteAndPartialRead(t *testing.T) {
 		if want := base + hostarch.Addr(n); fault.Addr != want {
 			t.Fatalf("partial ring fault address = %#x, want %#x", fault.Addr, want)
 		}
-		if dst[0] != 0x11 || dst[offrampGvisorRingSlotBytes] != 0x22 || dst[n] != 0xcc {
+		if dst[0] != 0x11 || dst[samoGvisorRingSlotBytes] != 0x22 || dst[n] != 0xcc {
 			t.Fatalf("partial ring read copied bytes outside its completed prefix")
 		}
 	})
 
 	t.Run("partial write", func(t *testing.T) {
-		lane := newTestOfframpGvisorRingLane()
-		src := make([]byte, 3*offrampGvisorRingSlotBytes)
+		lane := newTestSamoGvisorRingLane()
+		src := make([]byte, 3*samoGvisorRingSlotBytes)
 		const partial = 37
-		n, err := lane.transfer(3, base, src, linux.OFFRAMP_USERSPACE_RING_OP_WRITE,
-			func(_ int32, enter *linux.OfframpUserspaceRingEnter) unix.Errno {
+		n, err := lane.transfer(3, base, src, linux.SAMO_USERSPACE_RING_OP_WRITE,
+			func(_ int32, enter *linux.SamoUserspaceRingEnter) unix.Errno {
 				if enter.Count != 3 {
 					t.Fatalf("ENTER count = %d, want 3", enter.Count)
 				}
@@ -791,7 +791,7 @@ func TestOfframpGvisorRingWriteAndPartialRead(t *testing.T) {
 				lane.descriptor(2).Result = -int32(unix.ECANCELED)
 				return 0
 			})
-		if want := offrampGvisorRingSlotBytes + partial; n != want {
+		if want := samoGvisorRingSlotBytes + partial; n != want {
 			t.Fatalf("partial ring write progress = %d, want %d", n, want)
 		}
 		fault, ok := err.(platform.SegmentationFault)
@@ -804,7 +804,7 @@ func TestOfframpGvisorRingWriteAndPartialRead(t *testing.T) {
 	})
 }
 
-func TestOfframpGvisorRingEnterErrorIsReturned(t *testing.T) {
+func TestSamoGvisorRingEnterErrorIsReturned(t *testing.T) {
 	for _, test := range []struct {
 		name         string
 		length       int
@@ -812,13 +812,13 @@ func TestOfframpGvisorRingEnterErrorIsReturned(t *testing.T) {
 		wantProgress int
 	}{
 		{name: "first batch", length: 16, failCall: 1},
-		{name: "second batch", length: offrampGvisorRingBatchBytes + 16, failCall: 2, wantProgress: offrampGvisorRingBatchBytes},
+		{name: "second batch", length: samoGvisorRingBatchBytes + 16, failCall: 2, wantProgress: samoGvisorRingBatchBytes},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			lane := newTestOfframpGvisorRingLane()
+			lane := newTestSamoGvisorRingLane()
 			called := 0
-			n, err := lane.transfer(3, hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START), make([]byte, test.length), linux.OFFRAMP_USERSPACE_RING_OP_READ,
-				func(_ int32, enter *linux.OfframpUserspaceRingEnter) unix.Errno {
+			n, err := lane.transfer(3, hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START), make([]byte, test.length), linux.SAMO_USERSPACE_RING_OP_READ,
+				func(_ int32, enter *linux.SamoUserspaceRingEnter) unix.Errno {
 					called++
 					if called == test.failCall {
 						return unix.EIO
@@ -828,40 +828,40 @@ func TestOfframpGvisorRingEnterErrorIsReturned(t *testing.T) {
 					}
 					return 0
 				})
-			var enterErr *offrampGvisorRingEnterError
+			var enterErr *samoGvisorRingEnterError
 			if n != test.wantProgress || !errors.Is(err, unix.EIO) || !errors.As(err, &enterErr) || called != test.failCall {
-				t.Fatalf("ring ENTER error = (%d, %T(%v), calls:%d), want (%d, *offrampGvisorRingEnterError(EIO), %d)", n, err, err, called, test.wantProgress, test.failCall)
+				t.Fatalf("ring ENTER error = (%d, %T(%v), calls:%d), want (%d, *samoGvisorRingEnterError(EIO), %d)", n, err, err, called, test.wantProgress, test.failCall)
 			}
 		})
 	}
 }
 
-func TestOfframpGvisorAddressSpaceIOIterUsesRingBuffer(t *testing.T) {
-	lane := newTestOfframpGvisorRingLane()
-	ringPool := newTestOfframpGvisorRingPool(lane)
+func TestSamoGvisorAddressSpaceIOIterUsesRingBuffer(t *testing.T) {
+	lane := newTestSamoGvisorRingLane()
+	ringPool := newTestSamoGvisorRingPool(lane)
 	const (
 		deviceFD = int32(3)
 		asFD     = int32(5)
-		base     = hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
+		base     = hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
 	)
-	length := offrampGvisorRingBatchBytes + 123
+	length := samoGvisorRingBatchBytes + 123
 	source := make([]byte, length)
 	for i := range source {
 		source[i] = byte(i)
 	}
 
 	var ringWrite []byte
-	device := &offrampGvisorDeviceState{fd: deviceFD, ringPool: ringPool}
-	enterFn := func(gotFD int32, enter *linux.OfframpUserspaceRingEnter) unix.Errno {
+	device := &samoGvisorDeviceState{fd: deviceFD, ringPool: ringPool}
+	enterFn := func(gotFD int32, enter *linux.SamoUserspaceRingEnter) unix.Errno {
 		if gotFD != asFD {
 			t.Fatalf("ENTER fd = %d, want %d", gotFD, asFD)
 		}
 		for i := 0; i < int(enter.Count); i++ {
 			desc := lane.descriptor(i)
 			switch desc.Op {
-			case linux.OFFRAMP_USERSPACE_RING_OP_WRITE:
+			case linux.SAMO_USERSPACE_RING_OP_WRITE:
 				ringWrite = append(ringWrite, lane.data(i, int(desc.Len))...)
-			case linux.OFFRAMP_USERSPACE_RING_OP_READ:
+			case linux.SAMO_USERSPACE_RING_OP_READ:
 				offset := int(hostarch.Addr(desc.Addr) - base)
 				copy(lane.data(i, int(desc.Len)), source[offset:offset+int(desc.Len)])
 			default:
@@ -873,9 +873,9 @@ func TestOfframpGvisorAddressSpaceIOIterUsesRingBuffer(t *testing.T) {
 		return 0
 	}
 	s := subprocess{
-		offrampGvisorDevice: device,
-		offrampGvisorTGID:   1,
-		offrampGvisorASFD:   asFD,
+		samoGvisorDevice: device,
+		samoGvisorTGID:   1,
+		samoGvisorASFD:   asFD,
 	}
 	ars := hostarch.AddrRangeSeqOf(hostarch.AddrRange{Start: base, End: base + hostarch.Addr(length)})
 
@@ -884,7 +884,7 @@ func TestOfframpGvisorAddressSpaceIOIterUsesRingBuffer(t *testing.T) {
 	reader := safemem.ReaderFunc(func(dsts safemem.BlockSeq) (uint64, error) {
 		readerCalls++
 		block := dsts.Head().ToSlice()
-		if len(block) == 0 || &block[0] != &lane.mapping[offrampGvisorRingDataOffset] {
+		if len(block) == 0 || &block[0] != &lane.mapping[samoGvisorRingDataOffset] {
 			t.Fatal("Reader did not receive the ring lane data buffer directly")
 		}
 		return readerState.ReadToBlocks(dsts)
@@ -901,7 +901,7 @@ func TestOfframpGvisorAddressSpaceIOIterUsesRingBuffer(t *testing.T) {
 	writer := safemem.WriterFunc(func(srcs safemem.BlockSeq) (uint64, error) {
 		writerCalls++
 		block := srcs.Head().ToSlice()
-		if len(block) == 0 || &block[0] != &lane.mapping[offrampGvisorRingDataOffset] {
+		if len(block) == 0 || &block[0] != &lane.mapping[samoGvisorRingDataOffset] {
 			t.Fatal("Writer did not receive the ring lane data buffer directly")
 		}
 		return safemem.FromIOWriter{Writer: &got}.WriteFromBlocks(srcs)
@@ -914,70 +914,70 @@ func TestOfframpGvisorAddressSpaceIOIterUsesRingBuffer(t *testing.T) {
 	}
 }
 
-func TestOfframpGvisorForkIOError(t *testing.T) {
-	device := &offrampGvisorDeviceState{}
-	parent := &subprocess{offrampGvisorDevice: device, offrampGvisorTGID: 1, offrampGvisorASFD: math.MaxInt32 - 1}
-	child := &subprocess{offrampGvisorDevice: device, offrampGvisorTGID: 2, offrampGvisorASFD: math.MaxInt32}
+func TestSamoGvisorForkIOError(t *testing.T) {
+	device := &samoGvisorDeviceState{}
+	parent := &subprocess{samoGvisorDevice: device, samoGvisorTGID: 1, samoGvisorASFD: math.MaxInt32 - 1}
+	child := &subprocess{samoGvisorDevice: device, samoGvisorTGID: 2, samoGvisorASFD: math.MaxInt32}
 	// Both targets are already initialized. An invalid FD exercises the
-	// actual ioctl failure path, without INIT or a running OFFRAMP host.
+	// actual ioctl failure path, without INIT or a running SAMO host.
 	if err := child.ForkAddressSpaceFrom(parent); err != linuxerr.EBADF {
 		t.Fatalf("fork ioctl error = %T(%v), want EBADF", err, err)
 	}
-	if child.offrampGvisorASFD != math.MaxInt32 {
+	if child.samoGvisorASFD != math.MaxInt32 {
 		t.Fatal("failed fork replaced the target binding")
 	}
 	if err := (&subprocess{}).ForkAddressSpaceFrom(&subprocess{}); err != nil {
-		t.Fatalf("OFFRAMP-disabled fork: %v", err)
+		t.Fatalf("SAMO-disabled fork: %v", err)
 	}
 }
 
-func TestOfframpGvisorPooledBinding(t *testing.T) {
-	device := &offrampGvisorDeviceState{fd: -1}
-	offrampGvisorDevice.Lock()
-	previous := offrampGvisorDevice.state
-	offrampGvisorDevice.state = device
-	offrampGvisorDevice.Unlock()
+func TestSamoGvisorPooledBinding(t *testing.T) {
+	device := &samoGvisorDeviceState{fd: -1}
+	samoGvisorDevice.Lock()
+	previous := samoGvisorDevice.state
+	samoGvisorDevice.state = device
+	samoGvisorDevice.Unlock()
 	defer func() {
-		offrampGvisorDevice.Lock()
-		offrampGvisorDevice.state = previous
-		offrampGvisorDevice.Unlock()
+		samoGvisorDevice.Lock()
+		samoGvisorDevice.state = previous
+		samoGvisorDevice.Unlock()
 	}()
 	s := subprocess{
-		syscallThread:     &syscallThread{thread: &thread{tgid: 123}},
-		offrampGvisorTGID: 123, offrampGvisorASFD: 7,
-		offrampGvisorDevice: device, offrampGvisorReserved: true,
+		syscallThread:  &syscallThread{thread: &thread{tgid: 123}},
+		samoGvisorTGID: 123, samoGvisorASFD: 7,
+		samoGvisorDevice: device, samoGvisorReserved: true,
 	}
-	cache := new(offrampGvisorHotAliasCache)
-	s.offrampGvisorHotAlias.Store(cache)
+	cache := new(samoGvisorHotAliasCache)
+	s.samoGvisorHotAlias.Store(cache)
 	for i := 0; i < 8; i++ {
-		if err := s.offrampGvisorPrepareAddressSpace(); err != nil {
+		if err := s.samoGvisorPrepareAddressSpace(); err != nil {
 			t.Fatalf("prepare pooled binding: %v", err)
 		}
 		// The deliberately invalid FD proves reuse does not issue INIT again.
 		if err := s.InitializeAddressSpace(); err != nil {
 			t.Fatalf("initialize pooled binding: %v", err)
 		}
-		if s.offrampGvisorASFD != 7 || s.offrampGvisorHotAlias.Load() != cache {
+		if s.samoGvisorASFD != 7 || s.samoGvisorHotAlias.Load() != cache {
 			t.Fatal("reuse replaced a binding/cache or allocated another ASFD")
 		}
 	}
-	if err := s.offrampGvisorClearMM(); err == nil {
+	if err := s.samoGvisorClearMM(); err == nil {
 		t.Fatal("CLEAR error was ignored")
 	}
-	if s.offrampGvisorASFD != 7 || s.offrampGvisorHotAlias.Load() != cache {
+	if s.samoGvisorASFD != 7 || s.samoGvisorHotAlias.Load() != cache {
 		t.Fatal("failed CLEAR discarded binding/cache ownership")
 	}
 	s.syscallThread.thread.tgid++
-	if err := s.offrampGvisorPrepareAddressSpace(); err == nil || !s.offrampGvisorPoisoned {
+	if err := s.samoGvisorPrepareAddressSpace(); err == nil || !s.samoGvisorPoisoned {
 		t.Fatal("changed host identity was accepted for pool reuse")
 	}
 }
 
-func TestOfframpGvisorLifecycleCommandNumbers(t *testing.T) {
+func TestSamoGvisorLifecycleCommandNumbers(t *testing.T) {
 	for name, pair := range map[string][2]uint32{
-		"INIT":  {linux.OFFRAMP_USERSPACE_INIT_MM, 0x40084820},
-		"FORK":  {linux.OFFRAMP_USERSPACE_FORK_INTO_MM, 0x40084821},
-		"CLEAR": {linux.OFFRAMP_USERSPACE_CLEAR_MM, 0x00004822},
+		"INIT":  {linux.SAMO_USERSPACE_INIT_MM, 0x40084820},
+		"FORK":  {linux.SAMO_USERSPACE_FORK_INTO_MM, 0x40084821},
+		"CLEAR": {linux.SAMO_USERSPACE_CLEAR_MM, 0x00004822},
 	} {
 		if pair[0] != pair[1] {
 			t.Errorf("%s ioctl = %#x, want %#x", name, pair[0], pair[1])
@@ -985,127 +985,127 @@ func TestOfframpGvisorLifecycleCommandNumbers(t *testing.T) {
 	}
 }
 
-func TestOfframpGvisorHotAliasLazyAdmission(t *testing.T) {
-	const addr = hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
+func TestSamoGvisorHotAliasLazyAdmission(t *testing.T) {
+	const addr = hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
 	var s subprocess
 
-	for i := 1; i < offrampGvisorAliasCacheWarmup; i++ {
-		if _, err, ok := s.offrampGvisorGetHotAlias(addr, offrampGvisorHotAliasMinBytes, 0); ok || err != nil {
+	for i := 1; i < samoGvisorAliasCacheWarmup; i++ {
+		if _, err, ok := s.samoGvisorGetHotAlias(addr, samoGvisorHotAliasMinBytes, 0); ok || err != nil {
 			t.Fatalf("attempt %d = (%t, %v), want (false, nil)", i, ok, err)
 		}
-		if cache := s.offrampGvisorHotAlias.Load(); cache != nil {
+		if cache := s.samoGvisorHotAlias.Load(); cache != nil {
 			t.Fatalf("attempt %d allocated cache before warmup", i)
 		}
 	}
-	if _, err, ok := s.offrampGvisorGetHotAlias(addr, offrampGvisorHotAliasMinBytes, 0); ok || err != nil {
+	if _, err, ok := s.samoGvisorGetHotAlias(addr, samoGvisorHotAliasMinBytes, 0); ok || err != nil {
 		t.Fatalf("warmup attempt = (%t, %v), want (false, nil)", ok, err)
 	}
-	if cache := s.offrampGvisorHotAlias.Load(); cache == nil {
+	if cache := s.samoGvisorHotAlias.Load(); cache == nil {
 		t.Fatal("warmup attempt did not allocate cache")
 	}
 }
 
-func TestOfframpGvisorHotAliasAdmissionDoesNotStarveAlternatingLanes(t *testing.T) {
-	s := &subprocess{offrampGvisorASFD: -1}
-	base := hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
-	other := base + hostarch.Addr(offrampGvisorAliasLaneSize)
-	for i := 0; i < offrampGvisorAliasCacheWarmup; i++ {
+func TestSamoGvisorHotAliasAdmissionDoesNotStarveAlternatingLanes(t *testing.T) {
+	s := &subprocess{samoGvisorASFD: -1}
+	base := hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
+	other := base + hostarch.Addr(samoGvisorAliasLaneSize)
+	for i := 0; i < samoGvisorAliasCacheWarmup; i++ {
 		addr := base
 		if i&1 != 0 {
 			addr = other
 		}
-		if _, err, ok := s.offrampGvisorGetHotAlias(addr, offrampGvisorHotAliasMinBytes, 0); ok || err != nil {
+		if _, err, ok := s.samoGvisorGetHotAlias(addr, samoGvisorHotAliasMinBytes, 0); ok || err != nil {
 			t.Fatalf("prepare(%#x) = (%t, %v), want (false, nil)", addr, ok, err)
 		}
 	}
-	if cache := s.offrampGvisorHotAlias.Load(); cache == nil {
+	if cache := s.samoGvisorHotAlias.Load(); cache == nil {
 		t.Fatal("alternating hot lanes starved cache initialization")
 	}
 }
 
-func TestOfframpGvisorHotAliasAdmissionAggregatesLaneAccesses(t *testing.T) {
-	base := hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
+func TestSamoGvisorHotAliasAdmissionAggregatesLaneAccesses(t *testing.T) {
+	base := hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
 	other := base + hostarch.PageSize
-	cache := new(offrampGvisorHotAliasCache)
-	s := subprocess{offrampGvisorASFD: -1}
-	s.offrampGvisorHotAlias.Store(cache)
+	cache := new(samoGvisorHotAliasCache)
+	s := subprocess{samoGvisorASFD: -1}
+	s.samoGvisorHotAlias.Store(cache)
 
-	for i := 0; i < offrampGvisorAliasLaneWarmup-1; i++ {
+	for i := 0; i < samoGvisorAliasLaneWarmup-1; i++ {
 		addr := base
 		if i&1 != 0 {
 			addr = other
 		}
-		if _, err, ok := s.offrampGvisorGetHotAlias(addr, offrampGvisorHotAliasMinBytes, 0); ok || err != nil {
+		if _, err, ok := s.samoGvisorGetHotAlias(addr, samoGvisorHotAliasMinBytes, 0); ok || err != nil {
 			t.Fatalf("prepare(%#x) = (%t, %v), want (false, nil)", addr, ok, err)
 		}
 	}
 	for _, addr := range []hostarch.Addr{base, other} {
-		state := cache.seen[offrampGvisorHotAliasCandidate(addr)].Load()
-		if got := state & uint64(offrampGvisorAliasLaneSize-1); got != offrampGvisorAliasLaneWarmup-1 {
-			t.Fatalf("candidate(%#x) count = %d, want %d", addr, got, offrampGvisorAliasLaneWarmup-1)
+		state := cache.seen[samoGvisorHotAliasCandidate(addr)].Load()
+		if got := state & uint64(samoGvisorAliasLaneSize-1); got != samoGvisorAliasLaneWarmup-1 {
+			t.Fatalf("candidate(%#x) count = %d, want %d", addr, got, samoGvisorAliasLaneWarmup-1)
 		}
 	}
 }
 
-func TestOfframpGvisorHotAliasReplacesCollisionAfterProbation(t *testing.T) {
-	cache := &offrampGvisorHotAliasCache{
+func TestSamoGvisorHotAliasReplacesCollisionAfterProbation(t *testing.T) {
+	cache := &samoGvisorHotAliasCache{
 		ready:   1,
-		mapping: make([]byte, int(offrampGvisorAliasMetaSize)),
+		mapping: make([]byte, int(samoGvisorAliasMetaSize)),
 	}
-	addr := hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
+	addr := hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
 	for phase := 0; phase < 2; phase++ {
-		for i := 0; i < offrampGvisorCollisionWarmup; i++ {
+		for i := 0; i < samoGvisorCollisionWarmup; i++ {
 			admitted := cache.admitLane(addr, 1, true)
-			if admitted != (phase == 1 && i == offrampGvisorCollisionWarmup-1) {
+			if admitted != (phase == 1 && i == samoGvisorCollisionWarmup-1) {
 				t.Fatalf("collision admission in phase %d at access %d = %t", phase, i, admitted)
 			}
 		}
 	}
 }
 
-func TestOfframpGvisorHotAliasReadmitsPublishedLaneMiss(t *testing.T) {
-	base := hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
-	cache := &offrampGvisorHotAliasCache{
+func TestSamoGvisorHotAliasReadmitsPublishedLaneMiss(t *testing.T) {
+	base := hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
+	cache := &samoGvisorHotAliasCache{
 		ready:   1,
-		mapping: make([]byte, int(offrampGvisorAliasMetaSize)),
+		mapping: make([]byte, int(samoGvisorAliasMetaSize)),
 	}
-	desc := cache.descriptor(offrampGvisorHotAliasSlot(base))
-	desc.PageBase = offrampGvisorAliasPageBase(base)
-	desc.Access = uint32(offrampGvisorHotAliasClass(0))
+	desc := cache.descriptor(samoGvisorHotAliasSlot(base))
+	desc.PageBase = samoGvisorAliasPageBase(base)
+	desc.Access = uint32(samoGvisorHotAliasClass(0))
 	desc.Present[0] = 1
 	desc.Generation = 1
-	s := subprocess{offrampGvisorASFD: -1}
-	s.offrampGvisorHotAlias.Store(cache)
+	s := subprocess{samoGvisorASFD: -1}
+	s.samoGvisorHotAlias.Store(cache)
 
 	missing := base + hostarch.PageSize
-	if _, err, ok := s.offrampGvisorGetHotAlias(missing, offrampGvisorHotAliasMinBytes, 0); ok || err != nil {
+	if _, err, ok := s.samoGvisorGetHotAlias(missing, samoGvisorHotAliasMinBytes, 0); ok || err != nil {
 		t.Fatalf("published lane miss = (%t, %v), want (false, nil)", ok, err)
 	}
-	state := cache.seen[offrampGvisorHotAliasCandidate(missing)].Load()
-	if got := state & uint64(offrampGvisorAliasLaneSize-1); got != 1 {
+	state := cache.seen[samoGvisorHotAliasCandidate(missing)].Load()
+	if got := state & uint64(samoGvisorAliasLaneSize-1); got != 1 {
 		t.Fatalf("published lane miss admission count = %d, want 1", got)
 	}
 }
 
-func TestOfframpGvisorHotAliasSlotUsesDirectLaneIndex(t *testing.T) {
-	base := hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
-	stride := hostarch.Addr(offrampGvisorHotAliasSlots * offrampGvisorAliasLaneSize)
-	if first, second := offrampGvisorHotAliasSlot(base), offrampGvisorHotAliasSlot(base+stride); first != second {
+func TestSamoGvisorHotAliasSlotUsesDirectLaneIndex(t *testing.T) {
+	base := hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
+	stride := hostarch.Addr(samoGvisorHotAliasSlots * samoGvisorAliasLaneSize)
+	if first, second := samoGvisorHotAliasSlot(base), samoGvisorHotAliasSlot(base+stride); first != second {
 		t.Fatalf("ranges one cache span apart use slots %d and %d, want the same slot", first, second)
 	}
 }
 
-func TestOfframpGvisorHotAliasRejectsCrossLaneRange(t *testing.T) {
-	base := hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
-	addr := base + hostarch.Addr(offrampGvisorAliasLaneSize-hostarch.PageSize)
-	slot := offrampGvisorHotAliasSlot(addr)
-	cache := &offrampGvisorHotAliasCache{
+func TestSamoGvisorHotAliasRejectsCrossLaneRange(t *testing.T) {
+	base := hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
+	addr := base + hostarch.Addr(samoGvisorAliasLaneSize-hostarch.PageSize)
+	slot := samoGvisorHotAliasSlot(addr)
+	cache := &samoGvisorHotAliasCache{
 		ready:   1,
-		mapping: make([]byte, int(offrampGvisorAliasMetaSize)),
+		mapping: make([]byte, int(samoGvisorAliasMetaSize)),
 	}
 	desc := cache.descriptor(slot)
 	desc.PageBase = uint64(base)
-	desc.Access = uint32(offrampGvisorHotAliasClass(0))
+	desc.Access = uint32(samoGvisorHotAliasClass(0))
 	desc.Generation = 1
 	desc.Present[len(desc.Present)-1] = uint64(1) << 63
 
@@ -1114,55 +1114,55 @@ func TestOfframpGvisorHotAliasRejectsCrossLaneRange(t *testing.T) {
 	}
 }
 
-func TestOfframpGvisorHotAliasAcceptsCrossPageRange(t *testing.T) {
-	base := hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
+func TestSamoGvisorHotAliasAcceptsCrossPageRange(t *testing.T) {
+	base := hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
 	addr := base + hostarch.PageSize - 128
-	slot := offrampGvisorHotAliasSlot(addr)
-	cache := &offrampGvisorHotAliasCache{
+	slot := samoGvisorHotAliasSlot(addr)
+	cache := &samoGvisorHotAliasCache{
 		ready: 1,
-		mapping: make([]byte, int(offrampGvisorAliasMetaSize)+
-			(int(slot)+1)*int(offrampGvisorAliasLaneSize)),
+		mapping: make([]byte, int(samoGvisorAliasMetaSize)+
+			(int(slot)+1)*int(samoGvisorAliasLaneSize)),
 	}
 	desc := cache.descriptor(slot)
 	desc.PageBase = uint64(base)
-	desc.Access = uint32(offrampGvisorHotAliasClass(0))
+	desc.Access = uint32(samoGvisorHotAliasClass(0))
 	desc.Present[0] = 3
 	desc.Generation = 1
-	s := subprocess{offrampGvisorASFD: -1}
-	s.offrampGvisorHotAlias.Store(cache)
+	s := subprocess{samoGvisorASFD: -1}
+	s.samoGvisorHotAlias.Store(cache)
 
-	alias, err, ok := s.offrampGvisorGetHotAlias(addr, 256, 0)
+	alias, err, ok := s.samoGvisorGetHotAlias(addr, 256, 0)
 	if !ok || err != nil {
 		t.Fatalf("cross-page alias = (%t, %v), want (true, nil)", ok, err)
 	}
 	alias.release()
 }
 
-func TestOfframpGvisorHotAliasWaitsForMappingPublication(t *testing.T) {
-	cache := new(offrampGvisorHotAliasCache)
+func TestSamoGvisorHotAliasWaitsForMappingPublication(t *testing.T) {
+	cache := new(samoGvisorHotAliasCache)
 	done := make(chan struct{})
 	go func() {
 		// Publish an immutable mapping while a reader still sees the cache's
 		// already-published Go object. A zero descriptor remains a miss.
-		cache.mapping = make([]byte, int(offrampGvisorAliasMetaSize))
+		cache.mapping = make([]byte, int(samoGvisorAliasMetaSize))
 		atomic.StoreUint32(&cache.ready, 1)
 		close(done)
 	}()
 	for i := 0; i < 1000; i++ {
-		if _, _, hit := cache.load(hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START), 1, 0); hit {
+		if _, _, hit := cache.load(hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START), 1, 0); hit {
 			t.Fatal("unpopulated mapping produced an alias hit")
 		}
 	}
 	<-done
 }
 
-func TestOfframpGvisorHotAliasReaderGuardsGeneration(t *testing.T) {
-	const base = hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
-	slot := offrampGvisorHotAliasSlot(base)
-	cache := &offrampGvisorHotAliasCache{
+func TestSamoGvisorHotAliasReaderGuardsGeneration(t *testing.T) {
+	const base = hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
+	slot := samoGvisorHotAliasSlot(base)
+	cache := &samoGvisorHotAliasCache{
 		ready: 1,
-		mapping: make([]byte, int(offrampGvisorAliasMetaSize)+
-			(int(slot)+1)*int(offrampGvisorAliasLaneSize)),
+		mapping: make([]byte, int(samoGvisorAliasMetaSize)+
+			(int(slot)+1)*int(samoGvisorAliasLaneSize)),
 	}
 	desc := cache.descriptor(slot)
 	desc.PageBase = uint64(base)
@@ -1193,19 +1193,19 @@ func TestOfframpGvisorHotAliasReaderGuardsGeneration(t *testing.T) {
 	alias.release()
 }
 
-func TestOfframpGvisorHotAliasBusyGenerationFallsBack(t *testing.T) {
-	const base = hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
-	slot := offrampGvisorHotAliasSlot(base)
-	cache := &offrampGvisorHotAliasCache{
+func TestSamoGvisorHotAliasBusyGenerationFallsBack(t *testing.T) {
+	const base = hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
+	slot := samoGvisorHotAliasSlot(base)
+	cache := &samoGvisorHotAliasCache{
 		ready: 1,
-		mapping: make([]byte, int(offrampGvisorAliasMetaSize)+
-			(int(slot)+1)*int(offrampGvisorAliasLaneSize)),
+		mapping: make([]byte, int(samoGvisorAliasMetaSize)+
+			(int(slot)+1)*int(samoGvisorAliasLaneSize)),
 	}
 	desc := cache.descriptor(slot)
 	desc.PageBase = uint64(base)
 	desc.Present[0] = 1
 	desc.Generation = 1
-	for shard := uint32(0); shard < linux.OFFRAMP_USERSPACE_HOT_ALIAS_READER_SHARDS; shard++ {
+	for shard := uint32(0); shard < linux.SAMO_USERSPACE_HOT_ALIAS_READER_SHARDS; shard++ {
 		atomic.StoreUint64(&cache.reader(slot, shard).State, 1)
 	}
 
@@ -1214,22 +1214,22 @@ func TestOfframpGvisorHotAliasBusyGenerationFallsBack(t *testing.T) {
 	}
 }
 
-func TestOfframpGvisorHotAliasIterUsesGenerationalAliasesDirectly(t *testing.T) {
-	const base = hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
+func TestSamoGvisorHotAliasIterUsesGenerationalAliasesDirectly(t *testing.T) {
+	const base = hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
 	source := bytes.Repeat([]byte{0x5a}, hostarch.PageSize+512)
-	slot := offrampGvisorHotAliasSlot(base)
-	cache := &offrampGvisorHotAliasCache{
+	slot := samoGvisorHotAliasSlot(base)
+	cache := &samoGvisorHotAliasCache{
 		ready: 1,
-		mapping: make([]byte, int(offrampGvisorAliasMetaSize)+
-			(int(slot)+1)*int(offrampGvisorAliasLaneSize)),
+		mapping: make([]byte, int(samoGvisorAliasMetaSize)+
+			(int(slot)+1)*int(samoGvisorAliasLaneSize)),
 	}
 	desc := cache.descriptor(slot)
-	desc.PageBase = offrampGvisorAliasPageBase(base)
+	desc.PageBase = samoGvisorAliasPageBase(base)
 	desc.Present[0] = 3
-	desc.Access = uint32(offrampGvisorHotAliasClass(linux.OFFRAMP_USERSPACE_ACCESS_WRITE))
+	desc.Access = uint32(samoGvisorHotAliasClass(linux.SAMO_USERSPACE_ACCESS_WRITE))
 	desc.Generation = 1
-	s := subprocess{offrampGvisorASFD: -1}
-	s.offrampGvisorHotAlias.Store(cache)
+	s := subprocess{samoGvisorASFD: -1}
+	s.samoGvisorHotAlias.Store(cache)
 	ars := hostarch.AddrRangeSeqOf(hostarch.AddrRange{
 		Start: base,
 		End:   base + hostarch.Addr(len(source)),
@@ -1244,11 +1244,11 @@ func TestOfframpGvisorHotAliasIterUsesGenerationalAliasesDirectly(t *testing.T) 
 		return safemem.CopySeq(dsts, safemem.BlockSeqOf(
 			safemem.BlockFromSafeSlice(source)))
 	})
-	n, err, ok := s.offrampGvisorTryHotAliasCopyOutFromIter(ars, reader, nil)
+	n, err, ok := s.samoGvisorTryHotAliasCopyOutFromIter(ars, reader, nil)
 	if !ok || err != nil || n != int64(len(source)) || readerCalls != 1 {
 		t.Fatalf("hot-alias CopyOutFromIter = (%d, %v, %t, calls:%d), want (%d, nil, true, calls:1)", n, err, ok, readerCalls, len(source))
 	}
-	offset := int(offrampGvisorAliasMetaSize) + int(slot)*int(offrampGvisorAliasLaneSize)
+	offset := int(samoGvisorAliasMetaSize) + int(slot)*int(samoGvisorAliasLaneSize)
 	aliasContents := cache.mapping[offset : offset+len(source)]
 	if !bytes.Equal(aliasContents, source) {
 		t.Fatal("hot-alias CopyOutFromIter copied incorrect data")
@@ -1262,7 +1262,7 @@ func TestOfframpGvisorHotAliasIterUsesGenerationalAliasesDirectly(t *testing.T) 
 		}
 		return safemem.FromIOWriter{Writer: &got}.WriteFromBlocks(srcs)
 	})
-	n, err, ok = s.offrampGvisorTryHotAliasCopyInToIter(ars, writer, nil)
+	n, err, ok = s.samoGvisorTryHotAliasCopyInToIter(ars, writer, nil)
 	if !ok || err != nil || n != int64(len(source)) || writerCalls != 1 {
 		t.Fatalf("hot-alias CopyInToIter = (%d, %v, %t, calls:%d), want (%d, nil, true, calls:1)", n, err, ok, writerCalls, len(source))
 	}
@@ -1273,33 +1273,33 @@ func TestOfframpGvisorHotAliasIterUsesGenerationalAliasesDirectly(t *testing.T) 
 	failingReader := safemem.ReaderFunc(func(safemem.BlockSeq) (uint64, error) {
 		return 0, linuxerr.EFAULT
 	})
-	if n, err, ok := s.offrampGvisorTryHotAliasCopyOutFromIter(ars, failingReader, nil); ok || err != nil || n != 0 {
+	if n, err, ok := s.samoGvisorTryHotAliasCopyOutFromIter(ars, failingReader, nil); ok || err != nil || n != 0 {
 		t.Fatalf("faulted hot-alias CopyOutFromIter = (%d, %v, %t), want (0, nil, false)", n, err, ok)
 	}
 	failingWriter := safemem.WriterFunc(func(safemem.BlockSeq) (uint64, error) {
 		return 0, linuxerr.EFAULT
 	})
-	if n, err, ok := s.offrampGvisorTryHotAliasCopyInToIter(ars, failingWriter, nil); ok || err != nil || n != 0 {
+	if n, err, ok := s.samoGvisorTryHotAliasCopyInToIter(ars, failingWriter, nil); ok || err != nil || n != 0 {
 		t.Fatalf("faulted hot-alias CopyInToIter = (%d, %v, %t), want (0, nil, false)", n, err, ok)
 	}
 }
 
-func TestOfframpGvisorHotAliasVectorHitAndMiss(t *testing.T) {
-	const base = hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
-	const second = base + hostarch.Addr(offrampGvisorAliasLaneSize)
-	cache := &offrampGvisorHotAliasCache{
+func TestSamoGvisorHotAliasVectorHitAndMiss(t *testing.T) {
+	const base = hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
+	const second = base + hostarch.Addr(samoGvisorAliasLaneSize)
+	cache := &samoGvisorHotAliasCache{
 		ready:   1,
-		mapping: make([]byte, int(offrampGvisorAliasMetaSize)+2*int(offrampGvisorAliasLaneSize)),
+		mapping: make([]byte, int(samoGvisorAliasMetaSize)+2*int(samoGvisorAliasLaneSize)),
 	}
 	for _, addr := range []hostarch.Addr{base, second} {
-		desc := cache.descriptor(offrampGvisorHotAliasSlot(addr))
+		desc := cache.descriptor(samoGvisorHotAliasSlot(addr))
 		desc.PageBase = uint64(addr)
 		desc.Generation = 1
 		desc.Present[0] = 1
-		desc.Access = uint32(offrampGvisorHotAliasClass(linux.OFFRAMP_USERSPACE_ACCESS_WRITE))
+		desc.Access = uint32(samoGvisorHotAliasClass(linux.SAMO_USERSPACE_ACCESS_WRITE))
 	}
-	s := subprocess{offrampGvisorASFD: -1}
-	s.offrampGvisorHotAlias.Store(cache)
+	s := subprocess{samoGvisorASFD: -1}
+	s.samoGvisorHotAlias.Store(cache)
 	ars := hostarch.AddrRangeSeqFromSlice([]hostarch.AddrRange{
 		{Start: base, End: base + 1000},
 		{Start: second + 100, End: second + 3100},
@@ -1310,19 +1310,19 @@ func TestOfframpGvisorHotAliasVectorHitAndMiss(t *testing.T) {
 		calls++
 		return safemem.CopySeq(blocks, safemem.BlockSeqOf(safemem.BlockFromSafeSlice(data)))
 	})
-	if n, err, ok := s.offrampGvisorTryHotAliasCopyOutFromIter(ars, reader, nil); n != 4000 || err != nil || !ok || calls != 1 {
+	if n, err, ok := s.samoGvisorTryHotAliasCopyOutFromIter(ars, reader, nil); n != 4000 || err != nil || !ok || calls != 1 {
 		t.Fatalf("vector write = (%d, %v, %t), calls=%d", n, err, ok, calls)
 	}
 	var got bytes.Buffer
-	if n, err, ok := s.offrampGvisorTryHotAliasCopyInToIter(ars, safemem.FromIOWriter{Writer: &got}, nil); n != 4000 || err != nil || !ok || !bytes.Equal(got.Bytes(), data) {
+	if n, err, ok := s.samoGvisorTryHotAliasCopyInToIter(ars, safemem.FromIOWriter{Writer: &got}, nil); n != 4000 || err != nil || !ok || !bytes.Equal(got.Bytes(), data) {
 		t.Fatalf("vector read = (%d, %v, %t), equal=%t", n, err, ok, bytes.Equal(got.Bytes(), data))
 	}
-	cache.descriptor(offrampGvisorHotAliasSlot(second)).Generation = 0
-	if n, err, ok := s.offrampGvisorTryHotAliasCopyOutFromIter(ars, reader, nil); n != 0 || err != nil || ok || calls != 1 {
+	cache.descriptor(samoGvisorHotAliasSlot(second)).Generation = 0
+	if n, err, ok := s.samoGvisorTryHotAliasCopyOutFromIter(ars, reader, nil); n != 0 || err != nil || ok || calls != 1 {
 		t.Fatalf("vector miss consumed stream: (%d, %v, %t), calls=%d", n, err, ok, calls)
 	}
 	for slot := uint32(0); slot < 2; slot++ {
-		for shard := uint32(0); shard < linux.OFFRAMP_USERSPACE_HOT_ALIAS_READER_SHARDS; shard++ {
+		for shard := uint32(0); shard < linux.SAMO_USERSPACE_HOT_ALIAS_READER_SHARDS; shard++ {
 			if cache.reader(slot, shard).State != 0 {
 				t.Fatal("vector leaked a reader on hit or miss")
 			}
@@ -1330,22 +1330,22 @@ func TestOfframpGvisorHotAliasVectorHitAndMiss(t *testing.T) {
 	}
 }
 
-func TestOfframpGvisorDirectIOBorrowsAliasOnce(t *testing.T) {
-	const base = hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
+func TestSamoGvisorDirectIOBorrowsAliasOnce(t *testing.T) {
+	const base = hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
 	const size = 65536
-	slot := offrampGvisorHotAliasSlot(base)
-	cache := &offrampGvisorHotAliasCache{
+	slot := samoGvisorHotAliasSlot(base)
+	cache := &samoGvisorHotAliasCache{
 		ready: 1,
-		mapping: make([]byte, int(offrampGvisorAliasMetaSize)+
-			(int(slot)+1)*int(offrampGvisorAliasLaneSize)),
+		mapping: make([]byte, int(samoGvisorAliasMetaSize)+
+			(int(slot)+1)*int(samoGvisorAliasLaneSize)),
 	}
 	desc := cache.descriptor(slot)
 	desc.PageBase = uint64(base)
 	desc.Generation = 1
 	desc.Present[0] = 0xffff
-	desc.Access = uint32(offrampGvisorHotAliasClass(linux.OFFRAMP_USERSPACE_ACCESS_WRITE))
-	s := subprocess{offrampGvisorASFD: -1}
-	s.offrampGvisorHotAlias.Store(cache)
+	desc.Access = uint32(samoGvisorHotAliasClass(linux.SAMO_USERSPACE_ACCESS_WRITE))
+	s := subprocess{samoGvisorASFD: -1}
+	s.samoGvisorHotAlias.Store(cache)
 	ars := hostarch.AddrRangeSeqOf(hostarch.AddrRange{Start: base, End: base + size})
 	calls := 0
 	callback := func(blocks safemem.BlockSeq) (uint64, error) {
@@ -1354,7 +1354,7 @@ func TestOfframpGvisorDirectIOBorrowsAliasOnce(t *testing.T) {
 			t.Fatal("direct I/O did not borrow the alias")
 		}
 		held := false
-		for shard := uint32(0); shard < linux.OFFRAMP_USERSPACE_HOT_ALIAS_READER_SHARDS; shard++ {
+		for shard := uint32(0); shard < linux.SAMO_USERSPACE_HOT_ALIAS_READER_SHARDS; shard++ {
 			held = held || cache.reader(slot, shard).State != 0
 		}
 		if !held {
@@ -1381,7 +1381,7 @@ func TestOfframpGvisorDirectIOBorrowsAliasOnce(t *testing.T) {
 	}
 	// A revoked generation and a read-only lease must not reach a write
 	// callback. Writable admission is delegated to the host, which owns COW.
-	desc.Access = uint32(offrampGvisorHotAliasClass(linux.OFFRAMP_USERSPACE_ACCESS_READ))
+	desc.Access = uint32(samoGvisorHotAliasClass(linux.SAMO_USERSPACE_ACCESS_READ))
 	if n, err, handled := s.TryCopyOutFrom(ars, safemem.ReaderFunc(callback)); n != 0 || err != nil || handled {
 		t.Fatalf("read-only alias accepted write: %d, %v, %t", n, err, handled)
 	}
@@ -1392,37 +1392,37 @@ func TestOfframpGvisorDirectIOBorrowsAliasOnce(t *testing.T) {
 	if calls != 2 {
 		t.Fatalf("callbacks=%d, want 2", calls)
 	}
-	for shard := uint32(0); shard < linux.OFFRAMP_USERSPACE_HOT_ALIAS_READER_SHARDS; shard++ {
+	for shard := uint32(0); shard < linux.SAMO_USERSPACE_HOT_ALIAS_READER_SHARDS; shard++ {
 		if cache.reader(slot, shard).State != 0 {
 			t.Fatal("direct I/O leaked alias reader")
 		}
 	}
 }
 
-func TestOfframpGvisorHotAliasAtomicUint32(t *testing.T) {
-	const base = hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
-	slot := offrampGvisorHotAliasSlot(base)
-	cache := &offrampGvisorHotAliasCache{
+func TestSamoGvisorHotAliasAtomicUint32(t *testing.T) {
+	const base = hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
+	slot := samoGvisorHotAliasSlot(base)
+	cache := &samoGvisorHotAliasCache{
 		ready: 1,
-		mapping: make([]byte, int(offrampGvisorAliasMetaSize)+
-			(int(slot)+1)*int(offrampGvisorAliasLaneSize)),
+		mapping: make([]byte, int(samoGvisorAliasMetaSize)+
+			(int(slot)+1)*int(samoGvisorAliasLaneSize)),
 	}
 	desc := cache.descriptor(slot)
-	desc.PageBase = offrampGvisorAliasPageBase(base)
+	desc.PageBase = samoGvisorAliasPageBase(base)
 	desc.Present[0] = 1
-	desc.Access = uint32(offrampGvisorHotAliasClass(linux.OFFRAMP_USERSPACE_ACCESS_WRITE))
+	desc.Access = uint32(samoGvisorHotAliasClass(linux.SAMO_USERSPACE_ACCESS_WRITE))
 	desc.Generation = 1
-	s := subprocess{offrampGvisorASFD: -1}
-	s.offrampGvisorHotAlias.Store(cache)
+	s := subprocess{samoGvisorASFD: -1}
+	s.samoGvisorHotAlias.Store(cache)
 
 	word := (*uint32)(cache.pointer(slot, base))
 	*word = 7
-	if value, err, ok := s.offrampGvisorTryHotAliasAtomicUint32(
-		base, linux.OFFRAMP_USERSPACE_ATOMIC_U32_CMPXCHG, 7, 11); !ok || err != nil || value != 7 {
+	if value, err, ok := s.samoGvisorTryHotAliasAtomicUint32(
+		base, linux.SAMO_USERSPACE_ATOMIC_U32_CMPXCHG, 7, 11); !ok || err != nil || value != 7 {
 		t.Fatalf("hot-alias cmpxchg = (%d, %v, %t), want (7, nil, true)", value, err, ok)
 	}
-	if value, err, ok := s.offrampGvisorTryHotAliasAtomicUint32(
-		base, linux.OFFRAMP_USERSPACE_ATOMIC_U32_ADD, 0, 5); !ok || err != nil || value != 11 {
+	if value, err, ok := s.samoGvisorTryHotAliasAtomicUint32(
+		base, linux.SAMO_USERSPACE_ATOMIC_U32_ADD, 0, 5); !ok || err != nil || value != 11 {
 		t.Fatalf("hot-alias add = (%d, %v, %t), want (11, nil, true)", value, err, ok)
 	}
 	if value := atomic.LoadUint32(word); value != 16 {
@@ -1430,19 +1430,19 @@ func TestOfframpGvisorHotAliasAtomicUint32(t *testing.T) {
 	}
 }
 
-func TestOfframpGvisorAddressSpaceIOIterWaitsForRingLane(t *testing.T) {
-	lane := newTestOfframpGvisorRingLane()
-	ringPool := newTestOfframpGvisorRingPool(lane)
-	held := ringPool.acquire(5, hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START))
-	device := &offrampGvisorDeviceState{ringPool: ringPool}
+func TestSamoGvisorAddressSpaceIOIterWaitsForRingLane(t *testing.T) {
+	lane := newTestSamoGvisorRingLane()
+	ringPool := newTestSamoGvisorRingPool(lane)
+	held := ringPool.acquire(5, hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START))
+	device := &samoGvisorDeviceState{ringPool: ringPool}
 	s := subprocess{
-		offrampGvisorDevice: device,
-		offrampGvisorTGID:   1,
-		offrampGvisorASFD:   5,
+		samoGvisorDevice: device,
+		samoGvisorTGID:   1,
+		samoGvisorASFD:   5,
 	}
 	ars := hostarch.AddrRangeSeqOf(hostarch.AddrRange{
-		Start: hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START),
-		End:   hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START + offrampGvisorRingMinBytes),
+		Start: hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START),
+		End:   hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START + samoGvisorRingMinBytes),
 	})
 	type result struct {
 		n   int64
@@ -1452,7 +1452,7 @@ func TestOfframpGvisorAddressSpaceIOIterWaitsForRingLane(t *testing.T) {
 	go func() {
 		n, err := s.copyOutFromIter(ars, safemem.ReaderFunc(func(dsts safemem.BlockSeq) (uint64, error) {
 			return safemem.ZeroSeq(dsts)
-		}), nil, func(_ int32, enter *linux.OfframpUserspaceRingEnter) unix.Errno {
+		}), nil, func(_ int32, enter *linux.SamoUserspaceRingEnter) unix.Errno {
 			for i := 0; i < int(enter.Count); i++ {
 				lane.descriptor(i).Done = lane.descriptor(i).Len
 			}
@@ -1475,24 +1475,24 @@ func TestOfframpGvisorAddressSpaceIOIterWaitsForRingLane(t *testing.T) {
 	}
 	ringPool.release(held)
 	got := <-resultCh
-	if got.n != offrampGvisorRingMinBytes || got.err != nil {
-		t.Fatalf("stream after ring lane release = (%d, %v), want (%d, nil)", got.n, got.err, offrampGvisorRingMinBytes)
+	if got.n != samoGvisorRingMinBytes || got.err != nil {
+		t.Fatalf("stream after ring lane release = (%d, %v), want (%d, nil)", got.n, got.err, samoGvisorRingMinBytes)
 	}
 }
 
-func TestOfframpGvisorAddressSpaceIOIterRetriesFileFaultWithoutRereading(t *testing.T) {
-	lane := newTestOfframpGvisorRingLane()
-	ringPool := newTestOfframpGvisorRingPool(lane)
+func TestSamoGvisorAddressSpaceIOIterRetriesFileFaultWithoutRereading(t *testing.T) {
+	lane := newTestSamoGvisorRingLane()
+	ringPool := newTestSamoGvisorRingPool(lane)
 	const (
 		deviceFD = int32(3)
 		asFD     = int32(5)
-		base     = hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
+		base     = hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
 	)
-	device := &offrampGvisorDeviceState{fd: deviceFD, ringPool: ringPool}
+	device := &samoGvisorDeviceState{fd: deviceFD, ringPool: ringPool}
 	s := subprocess{
-		offrampGvisorDevice: device,
-		offrampGvisorTGID:   1,
-		offrampGvisorASFD:   asFD,
+		samoGvisorDevice: device,
+		samoGvisorTGID:   1,
+		samoGvisorASFD:   asFD,
 	}
 	source := bytes.Repeat([]byte{0x5a}, hostarch.PageSize)
 	ars := hostarch.AddrRangeSeqOf(hostarch.AddrRange{Start: base, End: base + hostarch.Addr(len(source))})
@@ -1503,7 +1503,7 @@ func TestOfframpGvisorAddressSpaceIOIterRetriesFileFaultWithoutRereading(t *test
 		return safemem.CopySeq(dsts, safemem.BlockSeqOf(safemem.BlockFromSafeSlice(source)))
 	})
 	enterCalls := 0
-	enterFn := func(int32, *linux.OfframpUserspaceRingEnter) unix.Errno {
+	enterFn := func(int32, *linux.SamoUserspaceRingEnter) unix.Errno {
 		enterCalls++
 		desc := lane.descriptor(0)
 		if enterCalls == 1 {
@@ -1534,14 +1534,14 @@ func TestOfframpGvisorAddressSpaceIOIterRetriesFileFaultWithoutRereading(t *test
 	}
 }
 
-func TestOfframpGvisorAddressSpaceIOIterRetriesPartialWriteFileFault(t *testing.T) {
-	lane := newTestOfframpGvisorRingLane()
+func TestSamoGvisorAddressSpaceIOIterRetriesPartialWriteFileFault(t *testing.T) {
+	lane := newTestSamoGvisorRingLane()
 	s := subprocess{
-		offrampGvisorDevice: &offrampGvisorDeviceState{fd: 3, ringPool: newTestOfframpGvisorRingPool(lane)},
-		offrampGvisorTGID:   1,
-		offrampGvisorASFD:   5,
+		samoGvisorDevice: &samoGvisorDeviceState{fd: 3, ringPool: newTestSamoGvisorRingPool(lane)},
+		samoGvisorTGID:   1,
+		samoGvisorASFD:   5,
 	}
-	const base = hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
+	const base = hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
 	source := make([]byte, 3*hostarch.PageSize)
 	for i := range source {
 		source[i] = byte(i / hostarch.PageSize)
@@ -1551,7 +1551,7 @@ func TestOfframpGvisorAddressSpaceIOIterRetriesPartialWriteFileFault(t *testing.
 		readerCalls++
 		return safemem.CopySeq(dsts, safemem.BlockSeqOf(safemem.BlockFromSafeSlice(source)))
 	})
-	enter := func(int32, *linux.OfframpUserspaceRingEnter) unix.Errno {
+	enter := func(int32, *linux.SamoUserspaceRingEnter) unix.Errno {
 		desc := lane.descriptor(0)
 		offset := enterCalls * hostarch.PageSize
 		if desc.Addr != uint64(base)+uint64(offset) || !bytes.Equal(lane.data(0, int(desc.Len)), source[offset:]) {
@@ -1577,26 +1577,26 @@ func TestOfframpGvisorAddressSpaceIOIterRetriesPartialWriteFileFault(t *testing.
 	}
 }
 
-func TestOfframpGvisorAddressSpaceIOIterRetriesInitialReadFileFault(t *testing.T) {
-	lane := newTestOfframpGvisorRingLane()
-	ringPool := newTestOfframpGvisorRingPool(lane)
+func TestSamoGvisorAddressSpaceIOIterRetriesInitialReadFileFault(t *testing.T) {
+	lane := newTestSamoGvisorRingLane()
+	ringPool := newTestSamoGvisorRingPool(lane)
 	const (
 		deviceFD = int32(3)
 		asFD     = int32(5)
-		base     = hostarch.Addr(linux.OFFRAMP_USERSPACE_VMAR_START)
+		base     = hostarch.Addr(linux.SAMO_USERSPACE_VMAR_START)
 	)
-	device := &offrampGvisorDeviceState{fd: deviceFD, ringPool: ringPool}
+	device := &samoGvisorDeviceState{fd: deviceFD, ringPool: ringPool}
 	s := subprocess{
-		offrampGvisorDevice: device,
-		offrampGvisorTGID:   1,
-		offrampGvisorASFD:   asFD,
+		samoGvisorDevice: device,
+		samoGvisorTGID:   1,
+		samoGvisorASFD:   asFD,
 	}
 	source := bytes.Repeat([]byte{0x5a}, hostarch.PageSize)
 	copy(lane.data(0, len(source)), source)
 	ars := hostarch.AddrRangeSeqOf(hostarch.AddrRange{Start: base, End: base + hostarch.Addr(len(source))})
 
 	enterCalls := 0
-	enterFn := func(int32, *linux.OfframpUserspaceRingEnter) unix.Errno {
+	enterFn := func(int32, *linux.SamoUserspaceRingEnter) unix.Errno {
 		enterCalls++
 		desc := lane.descriptor(0)
 		if enterCalls == 1 {
