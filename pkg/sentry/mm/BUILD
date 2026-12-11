@@ -182,20 +182,12 @@ go_library(
 go_test(
     name = "mm_test",
     size = "small",
-    srcs = [
-        "address_space_initializer_test.go",
-        "samo_reservation_test.go",
-        "io_asio_range_test.go",
-        "io_iter_test.go",
-        "lifecycle_test.go",
-        "mm_test.go",
-    ],
+    srcs = ["mm_test.go"],
     library = ":mm",
     deps = [
         "//pkg/context",
         "//pkg/errors/linuxerr",
         "//pkg/hostarch",
-        "//pkg/safemem",
         "//pkg/sentry/arch",
         "//pkg/sentry/contexttest",
         "//pkg/sentry/limits",

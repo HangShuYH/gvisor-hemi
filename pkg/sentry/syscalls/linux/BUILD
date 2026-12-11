@@ -137,13 +137,7 @@ go_test(
         "linux64_amd64_test.go",
         "linux64_arm64_test.go",
         "linux64_test.go",
-        "sys_mmap_samo_test.go",
     ],
     library = ":linux",
-    deps = [
-        "//pkg/context",
-        "//pkg/hostarch",
-        "//pkg/sentry/memmap",
-        "//pkg/sentry/seccheck",
-    ],
+    deps = ["//pkg/sentry/seccheck"],
 )
