@@ -29,10 +29,129 @@ import (
 	"gvisor.dev/gvisor/pkg/context"
 	"gvisor.dev/gvisor/pkg/errors/linuxerr"
 	"gvisor.dev/gvisor/pkg/hostarch"
+	"gvisor.dev/gvisor/pkg/memutil"
 	"gvisor.dev/gvisor/pkg/safemem"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 )
+
+func TestSamoAlignedSharedMapping(t *testing.T) {
+	const size, alignment, offset = uintptr(8192), uintptr(4096), uintptr(24576)
+	for _, fail := range []int{0, 1, 2} {
+		for _, shift := range []int{0, 1, 4095} {
+			storage := make([]byte, int(size+alignment)+4096)
+			owned := storage[shift : shift+int(size+alignment) : shift+int(size+alignment)]
+			base := uintptr(unsafe.Pointer(unsafe.SliceData(owned)))
+			start := ((base + alignment - 1) &^ (alignment - 1)) - base
+			calls, rollbacks := 0, 0
+			mapFn := func(addr, length, prot, flags, fd, off uintptr) ([]byte, error) {
+				calls++
+				if calls == 1 {
+					if addr != 0 || length != size+alignment || prot != unix.PROT_NONE || flags != unix.MAP_PRIVATE|unix.MAP_ANONYMOUS || fd != ^uintptr(0) || off != 0 {
+						t.Fatal("invalid reservation request")
+					}
+				} else if addr%alignment != 0 || addr < base || addr+length > base+uintptr(len(owned)) || length != size || prot != unix.PROT_READ|unix.PROT_WRITE || flags != unix.MAP_SHARED|unix.MAP_FIXED_NOREPLACE || fd != 37 || off != offset {
+					t.Fatal("fixed mapping escaped its reservation or changed protocol")
+				}
+				if calls == fail {
+					return nil, unix.EAGAIN
+				}
+				if calls == 1 {
+					return owned, nil
+				}
+				start := addr - base
+				return owned[start : start+size : start+size], nil
+			}
+			unmapFn := func(mapping []byte) error {
+				rollbacks++
+				addr, length := uintptr(unsafe.Pointer(unsafe.SliceData(mapping))), uintptr(cap(mapping))
+				if rollbacks == 1 {
+					if addr != base+start || length != size {
+						t.Fatal("middle release outside reservation")
+					}
+				} else if !(addr == base && length == start || addr == base+start+size && length == alignment-start) {
+					t.Fatal("rollback touches the released middle or another mapping")
+				}
+				return nil
+			}
+			reserved, mapped, err := samoGvisorMapAlignedShared(37, size, offset, alignment, mapFn, unmapFn)
+			if fail == 0 {
+				if err != nil || len(mapped) != int(size) || len(reserved) != len(owned) || rollbacks != 1 {
+					t.Fatalf("mapping failed: %v", err)
+				}
+			} else {
+				want := 0
+				if fail == 2 {
+					want = 2
+					if start != 0 {
+						want++
+					}
+				}
+				if err != unix.EAGAIN || reserved != nil || mapped != nil || rollbacks != want || calls != fail {
+					t.Fatalf("failure did not roll back: err=%v calls=%d rollback=%d", err, calls, rollbacks)
+				}
+			}
+		}
+	}
+	for _, args := range [][2]uintptr{{0, alignment}, {size, 0}, {size, 3}, {^uintptr(0), alignment}} {
+		_, _, err := samoGvisorMapAlignedShared(37, args[0], offset, args[1], nil, nil)
+		if err != unix.EINVAL {
+			t.Fatalf("invalid dimensions accepted: %v", args)
+		}
+	}
+}
+
+func TestSamoAlignedSharedNativeMapping(t *testing.T) {
+	fd, err := unix.MemfdCreate("samo-alignment-test", unix.MFD_CLOEXEC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(fd)
+	if err := unix.Ftruncate(fd, 8192); err != nil {
+		t.Fatal(err)
+	}
+	reservation, mapping, err := samoGvisorMapAlignedShared(int32(fd), 8192, 0, 4096, memutil.MapSlice, memutil.UnmapSlice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer memutil.UnmapSlice(reservation)
+	if uintptr(unsafe.Pointer(unsafe.SliceData(mapping)))%4096 != 0 {
+		t.Fatal("unaligned file mapping")
+	}
+	mapping[0] = 0x6b
+	var value [1]byte
+	if n, err := unix.Pread(fd, value[:], 0); err != nil || n != 1 || value[0] != 0x6b {
+		t.Fatalf("mapping does not expose the requested file: %d %v %x", n, err, value)
+	}
+}
+
+func TestSamoAlignedSharedPreservesRacingMapping(t *testing.T) {
+	var competitor []byte
+	mapFn := func(addr, length, prot, flags, fd, offset uintptr) ([]byte, error) {
+		if flags&unix.MAP_FIXED_NOREPLACE != 0 {
+			var err error
+			competitor, err = memutil.MapSlice(addr, length, unix.PROT_READ|unix.PROT_WRITE,
+				unix.MAP_PRIVATE|unix.MAP_ANONYMOUS|unix.MAP_FIXED_NOREPLACE, ^uintptr(0), 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			competitor[0] = 0x52
+			// The competing mapping exists before our alias mmap reaches the host.
+			return nil, unix.EEXIST
+		}
+		return memutil.MapSlice(addr, length, prot, flags, fd, offset)
+	}
+	reserved, mapped, err := samoGvisorMapAlignedShared(-1, 8192, 0, 4096, mapFn, memutil.UnmapSlice)
+	if competitor != nil {
+		defer memutil.UnmapSlice(competitor)
+	}
+	if err != unix.EEXIST || reserved != nil || mapped != nil {
+		t.Fatalf("unexpected mapping result: %v", err)
+	}
+	if competitor[0] != 0x52 {
+		t.Fatal("rollback changed competing mapping")
+	}
+}
 
 type samoGvisorTestMapping struct {
 	refs         int

@@ -105,12 +105,13 @@ type samoGvisorRingEnterError struct {
 // samoGvisorHotAliasCache is direct-mapped by 2 MiB source range. Reader
 // announcements let the Host safely replace a cold published generation.
 type samoGvisorHotAliasCache struct {
-	setupMu  sync.Mutex
-	setupErr error
-	ready    uint32 // Publishes mapping after successful AS-FD mmap.
-	mapping  []byte
-	seen     [samoGvisorAliasCandidates]atomic.Uint64
-	observed [samoGvisorAliasCandidates]atomic.Uint64
+	setupMu     sync.Mutex
+	setupErr    error
+	ready       uint32 // Publishes mapping after successful AS-FD mmap.
+	mapping     []byte
+	reservation []byte // Includes the untouched PROT_NONE alignment margins.
+	seen        [samoGvisorAliasCandidates]atomic.Uint64
+	observed    [samoGvisorAliasCandidates]atomic.Uint64
 }
 
 type samoGvisorHotAliasAccess struct {
@@ -477,6 +478,51 @@ func (c *samoGvisorHotAliasCache) resetLaneAdmission(addr hostarch.Addr) {
 	c.observed[index].Store(0)
 }
 
+// Reserve, align and release the middle, then use NOREPLACE so a racing Sentry
+// mapping can never be overwritten. Keep the untouched PROT_NONE margins until
+// teardown; on failure only those margins remain ours to unmap.
+func samoGvisorMapAlignedShared(fd int32, size, offset, alignment uintptr,
+	mapFn func(uintptr, uintptr, uintptr, uintptr, uintptr, uintptr) ([]byte, error),
+	unmapFn func([]byte) error) ([]byte, []byte, error) {
+	if size == 0 || size&(hostarch.PageSize-1) != 0 || alignment < hostarch.PageSize || alignment&(alignment-1) != 0 || size > ^uintptr(0)-alignment {
+		return nil, nil, unix.EINVAL
+	}
+	reservation, err := mapFn(0, size+alignment, unix.PROT_NONE, unix.MAP_PRIVATE|unix.MAP_ANONYMOUS, ^uintptr(0), 0)
+	if err != nil {
+		return nil, nil, err
+	}
+	base := uintptr(unsafe.Pointer(unsafe.SliceData(reservation)))
+	addr := (base + alignment - 1) &^ (alignment - 1)
+	start, end := addr-base, addr-base+size
+	unmap := func(region []byte) error {
+		if len(region) == 0 {
+			return nil
+		}
+		if err := unmapFn(region); err != unix.Errno(0) {
+			return err
+		}
+		return nil
+	}
+	if err := unmap(reservation[start:end:end]); err != nil {
+		// A single anonymous VMA cannot be partially unmapped on this failure.
+		_ = unmap(reservation)
+		return nil, nil, err
+	}
+	mapping, err := mapFn(addr, size, unix.PROT_READ|unix.PROT_WRITE, unix.MAP_SHARED|unix.MAP_FIXED_NOREPLACE, uintptr(fd), offset)
+	if err == nil && uintptr(unsafe.Pointer(unsafe.SliceData(mapping))) != addr {
+		// Older hosts may ignore NOREPLACE. Never retain the wrong reservation.
+		_ = unmap(mapping)
+		err = unix.EOPNOTSUPP
+	}
+	if err != nil {
+		// The middle is a hole or belongs to a racing mapper, never clean it up.
+		_ = unmap(reservation[:start:start])
+		_ = unmap(reservation[end:len(reservation):len(reservation)])
+		return nil, nil, err
+	}
+	return reservation, mapping, nil
+}
+
 func (s *subprocess) samoGvisorMapHotAlias(cache *samoGvisorHotAliasCache) error {
 	device := s.samoGvisorDevice
 	if device == nil || !s.samoGvisorActive() {
@@ -484,13 +530,17 @@ func (s *subprocess) samoGvisorMapHotAlias(cache *samoGvisorHotAliasCache) error
 	}
 	// The mmap offset selects the protocol. A mismatched Host rejects mmap,
 	// leaving host-mediated access available without a half-created cache.
-	mapping, err := memutil.MapSlice(
-		0, uintptr(linux.SAMO_USERSPACE_HOT_ALIAS_MMAP_SIZE), unix.PROT_READ|unix.PROT_WRITE,
-		unix.MAP_SHARED, uintptr(s.samoGvisorASFD), uintptr(linux.SAMO_USERSPACE_HOT_ALIAS_MMAP_OFFSET))
+	reservation, mapping, err := samoGvisorMapAlignedShared(s.samoGvisorASFD,
+		uintptr(linux.SAMO_USERSPACE_HOT_ALIAS_MMAP_SIZE), uintptr(linux.SAMO_USERSPACE_HOT_ALIAS_MMAP_OFFSET),
+		uintptr(linux.SAMO_USERSPACE_HOT_ALIAS_LANE_SIZE), memutil.MapSlice, memutil.UnmapSlice)
+	if err == unix.EEXIST {
+		return unix.EAGAIN
+	} // A racing mapper is transient.
 	if err != nil {
 		return err
 	}
 	cache.mapping = mapping
+	cache.reservation = reservation
 	atomic.StoreUint32(&cache.ready, 1)
 	return nil
 }
@@ -925,7 +975,7 @@ func (s *subprocess) samoGvisorClearMM() error {
 func (s *subprocess) samoGvisorDropAliasWindow() {
 	cache := s.samoGvisorHotAlias.Swap(nil)
 	if cache != nil && len(cache.mapping) != 0 {
-		if err := memutil.UnmapSlice(cache.mapping); err != nil {
+		if err := memutil.UnmapSlice(cache.reservation); err != nil && err != unix.Errno(0) {
 			log.Debugf("SAMO hot alias unmap for AS FD %d: %v", s.samoGvisorASFD, err)
 		}
 	}
