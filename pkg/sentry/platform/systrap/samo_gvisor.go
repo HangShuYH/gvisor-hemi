@@ -33,6 +33,7 @@ import (
 	"gvisor.dev/gvisor/pkg/log"
 	"gvisor.dev/gvisor/pkg/memutil"
 	"gvisor.dev/gvisor/pkg/safemem"
+	"gvisor.dev/gvisor/pkg/sentry/arch"
 	"gvisor.dev/gvisor/pkg/sentry/memmap"
 	"gvisor.dev/gvisor/pkg/sentry/platform"
 )
@@ -884,16 +885,16 @@ func (s *subprocess) InitializeAddressSpace() error {
 	if s.samoGvisorTGID <= 0 {
 		return fmt.Errorf("SAMO gVisor init has invalid target %d", s.samoGvisorTGID)
 	}
-	req := linux.SamoUserspaceInitMM{
-		TargetTGID: s.samoGvisorTGID, TargetDeviceFD: device.fd,
-	}
 	// Even failed construction may leave the sealed native reservation.
 	s.samoGvisorReserved = true
-	asFD, errno := hostsyscall.RawSyscall6(
-		unix.SYS_IOCTL, uintptr(device.fd), uintptr(linux.SAMO_USERSPACE_INIT_MM),
-		uintptr(unsafe.Pointer(&req)), 0, 0, 0)
-	if errno != 0 {
-		return fmt.Errorf("SAMO gVisor init mm ioctl for tgid %d: %w", s.samoGvisorTGID, errno)
+	// The syscall thread runs in the target mm and shares Sentry's file table
+	// (CLONE_FILES), so the returned AS FD is already usable here.
+	asFD, err := s.syscall(unix.SYS_IOCTL,
+		arch.SyscallArgument{Value: uintptr(device.fd)},
+		arch.SyscallArgument{Value: uintptr(linux.SAMO_USERSPACE_INIT_MM)},
+		arch.SyscallArgument{Value: 0})
+	if err != nil {
+		return fmt.Errorf("SAMO gVisor self-init for tgid %d: %w", s.samoGvisorTGID, err)
 	}
 	s.samoGvisorASFD = int32(asFD)
 	return nil

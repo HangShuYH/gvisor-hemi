@@ -96,6 +96,13 @@ func attachedThread(flags uintptr, defaultAction seccomp.Action) (*thread, error
 				// Injected to support the address space operations.
 				unix.SYS_MMAP:   seccomp.MatchAll{},
 				unix.SYS_MUNMAP: seccomp.MatchAll{},
+				// Only the no-argument self-INIT command is allowed; other
+				// ioctls still take the ordinary interception path.
+				unix.SYS_IOCTL: seccomp.PerArg{
+					seccomp.AnyValue{},
+					seccomp.EqualTo(linux.SAMO_USERSPACE_INIT_MM),
+					seccomp.EqualTo(0),
+				},
 				// For sysmsg threads. Look at sysmsg/sighandler.c for more details.
 				unix.SYS_RT_SIGRETURN: seccomp.MatchAll{},
 				unix.SYS_SCHED_YIELD:  seccomp.MatchAll{},

@@ -536,14 +536,6 @@ func TestSamoGvisorRingABILayout(t *testing.T) {
 		t.Fatalf("offsetof(SamoUserspaceRingEnter.Reserved) = %d, want %d", got, want)
 	}
 
-	alloc := linux.SamoUserspaceInitMM{}
-	if got, want := unsafe.Sizeof(alloc), uintptr(8); got != want {
-		t.Fatalf("sizeof(SamoUserspaceInitMM) = %d, want %d", got, want)
-	}
-	if got, want := unsafe.Offsetof(alloc.TargetTGID), uintptr(0); got != want {
-		t.Fatalf("offsetof(SamoUserspaceInitMM.TargetTGID) = %d, want %d", got, want)
-	}
-
 	fork := linux.SamoUserspaceForkIntoMM{}
 	if got, want := unsafe.Sizeof(fork), uintptr(8); got != want {
 		t.Fatalf("sizeof(SamoUserspaceForkIntoMM) = %d, want %d", got, want)
@@ -975,7 +967,7 @@ func TestSamoGvisorPooledBinding(t *testing.T) {
 
 func TestSamoGvisorLifecycleCommandNumbers(t *testing.T) {
 	for name, pair := range map[string][2]uint32{
-		"INIT":  {linux.SAMO_USERSPACE_INIT_MM, 0x40084820},
+		"INIT":  {linux.SAMO_USERSPACE_INIT_MM, 0x4823},
 		"FORK":  {linux.SAMO_USERSPACE_FORK_INTO_MM, 0x40084821},
 		"CLEAR": {linux.SAMO_USERSPACE_CLEAR_MM, 0x00004822},
 	} {

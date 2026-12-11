@@ -23,15 +23,6 @@ const (
 	SAMO_USERSPACE_VMAR_END   = uint64(0x0000620000000000)
 )
 
-// SamoUserspaceInitMM binds a target mm and returns a close-on-exec AS FD.
-//
-// +marshal
-type SamoUserspaceInitMM struct {
-	_              structs.HostLayout
-	TargetTGID     int32
-	TargetDeviceFD int32
-}
-
 // SamoUserspaceForkIntoMM is struct samo_userspace_fork_into_mm.
 //
 // +marshal
@@ -42,7 +33,9 @@ type SamoUserspaceForkIntoMM struct {
 }
 
 var (
-	SAMO_USERSPACE_INIT_MM      = IOW(SAMO_USERSPACE_IOCTL_TYPE, 0x20, uint32((*SamoUserspaceInitMM)(nil).SizeBytes()))
+	// INIT binds only the caller's mm and takes no argument. The old remote
+	// INIT (0x20) is retired rather than reinterpreted.
+	SAMO_USERSPACE_INIT_MM      = IO(SAMO_USERSPACE_IOCTL_TYPE, 0x23)
 	SAMO_USERSPACE_FORK_INTO_MM = IOW(SAMO_USERSPACE_IOCTL_TYPE, 0x21, uint32((*SamoUserspaceForkIntoMM)(nil).SizeBytes()))
 	SAMO_USERSPACE_CLEAR_MM     = IO(SAMO_USERSPACE_IOCTL_TYPE, 0x22)
 )
